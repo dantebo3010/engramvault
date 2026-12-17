@@ -45,11 +45,16 @@ def ingest_source(
             skipped += 1
             continue
 
-        chunk_payloads = []
+        raw_chunks = []
         for idx, msg in enumerate(conv.messages):
             for c_str in chunk_text(msg.text):
-                blob = embedder.embed_to_blob(c_str)
-                chunk_payloads.append((idx, c_str, blob))
+                raw_chunks.append((idx, c_str))
+
+        blobs = embedder.embed_batch_to_blobs([c_str for _, c_str in raw_chunks]) if raw_chunks else []
+        chunk_payloads = [
+            (idx, c_str, blob)
+            for (idx, c_str), blob in zip(raw_chunks, blobs)
+        ]
 
         existing = None
         if conv.external_ref and conv.external_ref.strip():

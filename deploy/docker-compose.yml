@@ -1,18 +1,16 @@
-version: '3.8'
-
 services:
   engramvault:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      dockerfile: Dockerfile
     container_name: engramvault
     restart: unless-stopped
     ports:
       - "8080:8080"
     volumes:
       - ../data:/app/data
-      # Optional: Mount local Claude projects for automatic sync
-      # - ~/.claude/projects:/root/.claude/projects:ro
+      # Optional: Mount local Claude projects for automatic sync (appuser UID 1000)
+      # - ~/.claude/projects:/home/appuser/.claude/projects:ro
     environment:
       - ENGRAMVAULT_DB_PATH=/app/data/vault.db
       - ENGRAMVAULT_DATA_DIR=/app/data

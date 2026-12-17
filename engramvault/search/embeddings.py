@@ -187,26 +187,81 @@ class EmbeddingEngine:
             return None
         return None
 
-    def embed_text(self, text: str) -> List[float]:
-        """Generates an L2-normalized 384-dimensional float vector."""
+    def _embed_batch_via_api(self, texts: List[str]) -> Optional[List[List[float]]]:
+        """Calls external batch embedding endpoint (Gemini batchEmbedContents or OpenAI/Ollama /v1/embeddings)."""
+        if not texts:
+            return []
+        try:
+            # 1. Google Gemini batchEmbedContents
+            if self.active_backend == "gemini" or "generativelanguage.googleapis.com" in self.api_url:
+                key = self.api_key or os.getenv("GEMINI_API_KEY", "")
+                if not key:
+                    return None
+                model = self.model_name if self.model_name != "default" else "text-embedding-004"
+                if not model.startswith("models/"):
+                    model = f"models/{model}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/{model}:batchEmbedContents"
+                payload = {
+                    "requests": [
+                        {
+                            "model": model,
+                            "content": {"parts": [{"text": t[:4000]}]},
+                            "outputDimensionality": EMBEDDING_DIM,
+                        }
+                        for t in texts
+                    ]
+                }
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": key,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    items = data.get("embeddings", [])
+                    if len(items) == len(texts):
+                        return [_project_to_dim(item.get("values", []), EMBEDDING_DIM) for item in items]
+                return None
+
+            # 2. Ollama or OpenAI-compatible /v1/embeddings (accepts list input)
+            base = (
+                self.api_url
+                or os.getenv("ENGRAMVAULT_LLM_BASE_URL")
+                or os.getenv("MEMORIA_LLM_BASE_URL", "http://localhost:11434/v1")
+            ).rstrip("/")
+            model = self.model_name if self.model_name != "default" else "nomic-embed-text"
+            endpoint = f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
+            headers = {"Content-Type": "application/json"}
+            if self.api_key and self.api_key != "dummy":
+                headers["Authorization"] = f"Bearer {self.api_key}"
+
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps({"model": model, "input": [t[:4000] for t in texts]}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                arr = data.get("data", [])
+                if len(arr) == len(texts) and all("embedding" in item for item in arr):
+                    if all("index" in item for item in arr):
+                        arr = sorted(arr, key=lambda item: item["index"])
+                    return [_project_to_dim(item["embedding"], EMBEDDING_DIM) for item in arr]
+        except Exception as exc:
+            logger.debug("External batch embedding API call failed, falling back to local vectors: %s", exc)
+            return None
+        return None
+
+    def _embed_native(self, text: str) -> List[float]:
+        """Deterministic Multilingual Semantic Cluster + Feature Hashing Vectorizer."""
         if not text:
             return [0.0] * EMBEDDING_DIM
 
-        # 1. Try Remote API if configured
-        if self.active_backend in ("api", "ollama", "openai", "gemini"):
-            api_vec = self._embed_via_api(text)
-            if api_vec:
-                return api_vec
-
-        # 2. Try FastEmbed ONNX if loaded
-        if self.active_backend == "fastembed" and self._fastembed_model is not None:
-            try:
-                vec = next(self._fastembed_model.embed([text]))
-                return _project_to_dim([float(x) for x in vec], EMBEDDING_DIM)
-            except Exception:
-                pass
-
-        # 3. Deterministic Multilingual Semantic Cluster + Feature Hashing Vectorizer
         vec = [0.0] * EMBEDDING_DIM
         cleaned = text.lower()
         words = re.findall(r"\b[\w\-\.]{2,}\b", cleaned)
@@ -244,9 +299,68 @@ class EmbeddingEngine:
 
         return vec
 
+    def embed_text(self, text: str) -> List[float]:
+        """Generates an L2-normalized 384-dimensional float vector."""
+        if not text:
+            return [0.0] * EMBEDDING_DIM
+
+        # 1. Try Remote API if configured
+        if self.active_backend in ("api", "ollama", "openai", "gemini"):
+            api_vec = self._embed_via_api(text)
+            if api_vec:
+                return api_vec
+
+        # 2. Try FastEmbed ONNX if loaded
+        if self.active_backend == "fastembed" and self._fastembed_model is not None:
+            try:
+                vec = next(self._fastembed_model.embed([text]))
+                return _project_to_dim([float(x) for x in vec], EMBEDDING_DIM)
+            except Exception:
+                pass
+
+        # 3. Deterministic Multilingual Semantic Cluster + Feature Hashing Vectorizer
+        return self._embed_native(text)
+
+    def embed_batch(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
+        """Generates L2-normalized 384-dim vectors for a list of texts using backend batching."""
+        if not texts:
+            return []
+
+        results: List[List[float]] = [[0.0] * EMBEDDING_DIM for _ in texts]
+        non_empty_positions = [i for i, t in enumerate(texts) if t]
+        if not non_empty_positions:
+            return results
+
+        step = max(1, int(batch_size))
+        for start in range(0, len(non_empty_positions), step):
+            pos_slice = non_empty_positions[start : start + step]
+            batch_texts = [texts[i] for i in pos_slice]
+            batch_vecs: Optional[List[List[float]]] = None
+
+            if self.active_backend in ("api", "ollama", "openai", "gemini"):
+                batch_vecs = self._embed_batch_via_api(batch_texts)
+            elif self.active_backend == "fastembed" and self._fastembed_model is not None:
+                try:
+                    raw_vecs = list(self._fastembed_model.embed(batch_texts))
+                    if len(raw_vecs) == len(batch_texts):
+                        batch_vecs = [_project_to_dim([float(x) for x in v], EMBEDDING_DIM) for v in raw_vecs]
+                except Exception as exc:
+                    logger.debug("FastEmbed batch failed, falling back to local vectors: %s", exc)
+
+            if batch_vecs is None or len(batch_vecs) != len(batch_texts):
+                batch_vecs = [self._embed_native(t) for t in batch_texts]
+
+            for pos, vec in zip(pos_slice, batch_vecs):
+                results[pos] = vec
+
+        return results
+
     def embed_to_blob(self, text: str) -> bytes:
         vec = self.embed_text(text)
         return array.array("f", vec).tobytes()
+
+    def embed_batch_to_blobs(self, texts: List[str], batch_size: int = 32) -> List[bytes]:
+        return [array.array("f", vec).tobytes() for vec in self.embed_batch(texts, batch_size=batch_size)]
 
     @staticmethod
     def blob_to_vector(blob: bytes) -> List[float]:
@@ -264,7 +378,12 @@ class EmbeddingEngine:
         return max(-1.0, min(1.0, dot))
 
 
-def reindex_database_embeddings(db: Any, engine: Optional[EmbeddingEngine] = None, batch_size: int = 500) -> Dict[str, Any]:
+def reindex_database_embeddings(
+    db: Any,
+    engine: Optional[EmbeddingEngine] = None,
+    batch_size: int = 500,
+    embed_batch_size: int = 32,
+) -> Dict[str, Any]:
     """Recomputes and updates embeddings for chunks in batched transactions to support large scale databases."""
     eng = engine or EmbeddingEngine()
     updated = 0
@@ -274,9 +393,11 @@ def reindex_database_embeddings(db: Any, engine: Optional[EmbeddingEngine] = Non
             rows = cursor.fetchmany(batch_size)
             if not rows:
                 break
+            texts = [r["chunk_text"] or "" for r in rows]
+            blobs = eng.embed_batch_to_blobs(texts, batch_size=embed_batch_size)
             batch_params = [
-                (eng.embed_to_blob(r["chunk_text"] or ""), r["id"])
-                for r in rows
+                (blob, r["id"])
+                for blob, r in zip(blobs, rows)
             ]
             conn.executemany("UPDATE chunks SET embedding = ? WHERE id = ?", batch_params)
             conn.commit()

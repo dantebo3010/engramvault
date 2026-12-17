@@ -346,8 +346,9 @@ def build_agent_router(db: Database, planner: QueryPlanner) -> APIRouter:
         accept = request.headers.get("accept", "")
         base_url = str(request.base_url).rstrip("/")
         if "text/event-stream" in accept:
-            sse_body = f"event: endpoint\ndata: {base_url}/mcp\n\n"
-            return Response(content=sse_body, media_type="text/event-stream")
+            # Per MCP Streamable HTTP spec, servers that do not emit server-initiated
+            # notifications on a standalone GET SSE stream MUST return 405 Method Not Allowed.
+            return Response(status_code=405, headers={"Allow": "POST"})
         return {
             "status": "online",
             "protocol": "MCP (Model Context Protocol)",

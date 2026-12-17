@@ -34,35 +34,73 @@ class HybridSearcher:
         self.embedder = embedder or EmbeddingEngine()
         self._cache_lock = threading.Lock()
         self._cached_chunk_ids: Optional[List[str]] = None
+        self._cached_chunk_id_to_idx: Dict[str, int] = {}
+        self._cached_provider_indices: Dict[str, Any] = {}
         self._cached_matrix: Optional[Any] = None
         self._cached_count: int = 0
         self._cached_epoch: int = -1
+        self._cached_file_sig: Optional[tuple] = None
+        self._conn_data_versions: Dict[int, int] = {}
+
+    def _get_db_file_sig(self) -> Optional[tuple]:
+        """Returns (db_mtime_ns, db_size, wal_mtime_ns, wal_size) for cross-process invalidation."""
+        db_path = getattr(self.db, "db_path", None)
+        if not db_path or str(db_path) == ":memory:":
+            return None
+        try:
+            st = db_path.stat()
+            wal_path = db_path.parent / f"{db_path.name}-wal"
+            if wal_path.exists():
+                wst = wal_path.stat()
+                return (st.st_mtime_ns, st.st_size, wst.st_mtime_ns, wst.st_size)
+            return (st.st_mtime_ns, st.st_size, 0, 0)
+        except OSError:
+            return None
 
     def _ensure_vector_cache(self):
-        """Loads and caches normalized vector matrix in RAM for millisecond-latency searches."""
+        """Loads and caches normalized vector matrix in RAM with cross-process invalidation."""
         if not HAS_NUMPY:
             return
 
         with self._cache_lock:
             current_epoch = getattr(self.db, "vector_epoch", 0)
+            current_file_sig = self._get_db_file_sig()
+
             with self.db.get_connection() as conn:
-                cur = conn.execute("SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL")
-                total = cur.fetchone()[0]
+                conn_id = id(conn)
+                data_version = conn.execute("PRAGMA data_version").fetchone()[0]
+                prev_dv = self._conn_data_versions.get(conn_id)
+                external_write = prev_dv is not None and data_version != prev_dv
 
                 if (
                     self._cached_matrix is not None
                     and self._cached_epoch == current_epoch
-                    and self._cached_count == total
+                    and not external_write
+                    and current_file_sig == self._cached_file_sig
                 ):
+                    self._conn_data_versions[conn_id] = data_version
                     return
 
-                cur = conn.execute("SELECT id, embedding FROM chunks WHERE embedding IS NOT NULL")
+                cur = conn.execute(
+                    """
+                    SELECT c.id, c.embedding, conv.provider
+                    FROM chunks c
+                    JOIN conversations conv ON c.conversation_id = conv.id
+                    WHERE c.embedding IS NOT NULL
+                    """
+                )
                 rows = cur.fetchall()
+                total = len(rows)
+                self._conn_data_versions = {conn_id: data_version}
+                self._cached_file_sig = current_file_sig
+                self._cached_epoch = current_epoch
+
                 if not rows:
                     self._cached_chunk_ids = []
+                    self._cached_chunk_id_to_idx = {}
+                    self._cached_provider_indices = {}
                     self._cached_matrix = None
                     self._cached_count = 0
-                    self._cached_epoch = current_epoch
                     return
 
                 expected_blob_size = EMBEDDING_DIM * 4
@@ -79,16 +117,31 @@ class HybridSearcher:
 
                 if not valid_rows:
                     self._cached_chunk_ids = []
+                    self._cached_chunk_id_to_idx = {}
+                    self._cached_provider_indices = {}
                     self._cached_matrix = None
                     self._cached_count = total
-                    self._cached_epoch = current_epoch
                     return
 
-                self._cached_chunk_ids = [r[0] for r in valid_rows]
+                chunk_ids: List[str] = []
+                id_to_idx: Dict[str, int] = {}
+                provider_buckets: Dict[str, List[int]] = {}
+                for idx, r in enumerate(valid_rows):
+                    cid = r[0]
+                    prov = r[2] or ""
+                    chunk_ids.append(cid)
+                    id_to_idx[cid] = idx
+                    provider_buckets.setdefault(prov, []).append(idx)
+
+                self._cached_chunk_ids = chunk_ids
+                self._cached_chunk_id_to_idx = id_to_idx
+                self._cached_provider_indices = {
+                    prov: np.array(idxs, dtype=np.int64)
+                    for prov, idxs in provider_buckets.items()
+                }
                 raw_blobs = b"".join(r[1] for r in valid_rows)
                 self._cached_matrix = np.frombuffer(raw_blobs, dtype=np.float32).reshape((len(valid_rows), EMBEDDING_DIM))
                 self._cached_count = total
-                self._cached_epoch = current_epoch
 
     def search_bm25(
         self,
@@ -143,27 +196,73 @@ class HybridSearcher:
 
         if HAS_NUMPY:
             self._ensure_vector_cache()
-            if self._cached_matrix is not None and len(self._cached_chunk_ids) > 0:
+            if self._cached_matrix is not None and self._cached_chunk_ids:
                 q_arr = np.array(q_vec, dtype=np.float32)
-                scores = self._cached_matrix.dot(q_arr)
 
-                # Filter by candidate_ids or top scores
-                top_k = min(limit * 2, len(scores))
-                top_indices = np.argpartition(scores, -top_k)[-top_k:]
-                sorted_indices = top_indices[np.argsort(-scores[top_indices])]
+                # Pre-filter indices by provider and/or candidate_ids BEFORE top-k selection
+                eligible_indices = None
+                if provider:
+                    prov_idx = self._cached_provider_indices.get(provider)
+                    if prov_idx is None or len(prov_idx) == 0:
+                        return []
+                    eligible_indices = prov_idx
 
-                selected_ids = []
-                scores_map = {}
-                for idx in sorted_indices:
-                    cid = self._cached_chunk_ids[idx]
-                    if candidate_ids and cid not in candidate_ids:
-                        continue
-                    sim = float(scores[idx])
-                    if sim > 0.05:
-                        selected_ids.append(cid)
-                        scores_map[cid] = sim
-                    if len(selected_ids) >= limit:
-                        break
+                if candidate_ids is not None:
+                    cand_idx_list = [
+                        self._cached_chunk_id_to_idx[cid]
+                        for cid in candidate_ids
+                        if cid in self._cached_chunk_id_to_idx
+                    ]
+                    if not cand_idx_list:
+                        return []
+                    cand_arr = np.array(cand_idx_list, dtype=np.int64)
+                    if eligible_indices is not None:
+                        eligible_indices = np.intersect1d(eligible_indices, cand_arr)
+                        if len(eligible_indices) == 0:
+                            return []
+                    else:
+                        eligible_indices = cand_arr
+
+                if eligible_indices is not None:
+                    sub_scores = self._cached_matrix[eligible_indices].dot(q_arr)
+                    n_scores = len(sub_scores)
+                    if n_scores == 0:
+                        return []
+                    top_k = min(limit, n_scores)
+                    if top_k < n_scores:
+                        top_local = np.argpartition(sub_scores, -top_k)[-top_k:]
+                        sorted_local = top_local[np.argsort(-sub_scores[top_local])]
+                    else:
+                        sorted_local = np.argsort(-sub_scores)
+
+                    selected_ids = []
+                    scores_map = {}
+                    for local_idx in sorted_local:
+                        sim = float(sub_scores[local_idx])
+                        if sim > 0.05:
+                            cid = self._cached_chunk_ids[int(eligible_indices[local_idx])]
+                            selected_ids.append(cid)
+                            scores_map[cid] = sim
+                else:
+                    scores = self._cached_matrix.dot(q_arr)
+                    n_scores = len(scores)
+                    if n_scores == 0:
+                        return []
+                    top_k = min(limit, n_scores)
+                    if top_k < n_scores:
+                        top_indices = np.argpartition(scores, -top_k)[-top_k:]
+                        sorted_indices = top_indices[np.argsort(-scores[top_indices])]
+                    else:
+                        sorted_indices = np.argsort(-scores)
+
+                    selected_ids = []
+                    scores_map = {}
+                    for idx in sorted_indices:
+                        sim = float(scores[idx])
+                        if sim > 0.05:
+                            cid = self._cached_chunk_ids[int(idx)]
+                            selected_ids.append(cid)
+                            scores_map[cid] = sim
 
                 if not selected_ids:
                     return []
