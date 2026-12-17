@@ -13,6 +13,10 @@
                         <button id="btn-view-relations" onclick="switchKnowledgeView('relations')" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 border border-transparent hover:text-white transition flex items-center gap-1.5">
                             <svg class="w-3.5 h-3.5"><use href="#icon-network"></use></svg> <span data-i18n="tab_relations_sub">{{ i18n.get('tab_relations_sub', 'Knowledge Graph Relations') }}</span>
                         </button>
+                        <button id="btn-view-review" onclick="switchKnowledgeView('review')" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 border border-transparent hover:text-white transition flex items-center gap-1.5">
+                            <span>Review Queue</span>
+                            <span id="review-queue-badge" class="hidden px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">0</span>
+                        </button>
                     </div>
                 </div>
                 <div class="flex items-center gap-2">
@@ -39,6 +43,7 @@
 
             <div id="entities-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
             <div id="relations-container" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+            <div id="review-queue-container" class="hidden space-y-4"></div>
         </section>
 
         <!-- TAB 3: DECISIONS & TIMELINE -->

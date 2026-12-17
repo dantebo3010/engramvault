@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -143,33 +143,44 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
 
     @app.middleware("http")
     async def protect_web_and_api_security(request: Request, call_next):
+        def _apply_headers(resp: Response) -> Response:
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp.headers.setdefault("X-Frame-Options", "DENY")
+            resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+            return resp
+
         path = request.url.path
         method = request.method.upper()
         if path in ("/health", "/api/health"):
-            return await call_next(request)
+            return _apply_headers(await call_next(request))
         if path.startswith("/api/v1/agent") or path.startswith("/mcp"):
-            return await call_next(request)
+            return _apply_headers(await call_next(request))
         if path.startswith("/api/auth/"):
-            return await call_next(request)
+            return _apply_headers(await call_next(request))
 
         if security_mgr.is_web_password_enabled():
             is_public_api = (path == "/api/i18n") or (path == "/api/themes" and method == "GET")
             if path.startswith("/api/") and not is_public_api:
                 if not security_mgr.is_request_authorized(request):
-                    return JSONResponse(
-                        status_code=401,
-                        content={"detail": "Unauthorized: valid Web Session or Bearer Token required."},
+                    return _apply_headers(
+                        JSONResponse(
+                            status_code=401,
+                            content={"detail": "Unauthorized: valid Web Session or Bearer Token required."},
+                        )
                     )
         else:
             if path.startswith("/api/security") or (
                 path.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE")
             ):
                 if not security_mgr.is_request_authorized(request):
-                    return JSONResponse(
-                        status_code=401,
-                        content={"detail": "Unauthorized: valid Web Session or Bearer Token required."},
+                    return _apply_headers(
+                        JSONResponse(
+                            status_code=401,
+                            content={"detail": "Unauthorized: valid Web Session or Bearer Token required."},
+                        )
                     )
-        return await call_next(request)
+        return _apply_headers(await call_next(request))
 
     # Include modular APIRouters (Q-01)
     app.include_router(
@@ -200,14 +211,24 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return FileResponse(manifest_file, media_type="application/manifest+json")
 
     @app.get("/service-worker.js")
-    async def get_service_worker():
+    def get_service_worker():
         sw_file = STATIC_DIR / "service-worker.js"
         if not sw_file.exists():
             raise HTTPException(status_code=404, detail="Service worker not found")
-        return FileResponse(
-            sw_file,
+        import re as _re
+        sw_code = sw_file.read_text(encoding="utf-8")
+        sw_code = _re.sub(
+            r"engramvault-shell-v[0-9A-Za-z._-]+",
+            f"engramvault-shell-v{UI_VERSION}",
+            sw_code,
+        )
+        return Response(
+            content=sw_code,
             media_type="application/javascript",
-            headers={"Service-Worker-Allowed": "/"},
+            headers={
+                "Service-Worker-Allowed": "/",
+                "Cache-Control": "no-cache",
+            },
         )
 
     @app.get("/", response_class=HTMLResponse)

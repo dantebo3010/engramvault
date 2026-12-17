@@ -91,15 +91,15 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
     router = APIRouter()
 
     @router.get("/api/entities")
-    async def get_entities(category: Optional[str] = None):
+    def get_entities(category: Optional[str] = None):
         return db.get_entities_with_statements(category=category)
 
     @router.get("/api/categories")
-    async def get_categories():
+    def get_categories():
         return db.get_entity_categories()
 
     @router.get("/api/decisions")
-    async def get_decisions(
+    def get_decisions(
         status: Optional[str] = None,
         q: Optional[str] = None,
         query: Optional[str] = None,
@@ -111,7 +111,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return db.get_decisions(status=status, query=search_q, limit=eff_limit, offset=offset)
 
     @router.get("/api/timeline")
-    async def get_timeline(
+    def get_timeline(
         subject: Optional[str] = None,
         q: Optional[str] = None,
         query: Optional[str] = None,
@@ -123,7 +123,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return db.get_timeline(subject=search_q, query=search_q, limit=eff_limit, offset=offset)
 
     @router.post("/api/seed", dependencies=[Depends(require_mutation_auth)])
-    async def seed_data():
+    def seed_data():
         count = seed_database(db)
         return {"status": "success", "seeded_count": count, "seeded_conversations": count, "stats": db.get_stats()}
 
@@ -178,7 +178,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         }
 
     @router.post("/api/statements/check-conflict")
-    async def check_statement_conflict(payload: CheckConflictRequest):
+    def check_statement_conflict(payload: CheckConflictRequest):
         cat = payload.entity_category or guess_category(payload.subject)
         report = detect_contradiction(
             db=db,
@@ -191,7 +191,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "report": report}
 
     @router.post("/api/statements", dependencies=[Depends(require_mutation_auth)])
-    async def create_statement(payload: CreateStatementRequest):
+    def create_statement(payload: CreateStatementRequest):
         cat = payload.entity_category or guess_category(payload.subject)
         ent_id = db.upsert_entity(payload.subject, cat)
         now_iso = utc_now_iso()
@@ -231,7 +231,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         }
 
     @router.patch("/api/statements/{stmt_id}", dependencies=[Depends(require_mutation_auth)])
-    async def update_statement(stmt_id: str, payload: UpdateStatementRequest):
+    def update_statement(stmt_id: str, payload: UpdateStatementRequest):
         ok = db.update_statement(
             stmt_id=stmt_id,
             statement_type=payload.statement_type.upper() if payload.statement_type else None,
@@ -244,14 +244,14 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "statement_id": stmt_id}
 
     @router.delete("/api/statements/{stmt_id}", dependencies=[Depends(require_mutation_auth)])
-    async def delete_statement(stmt_id: str):
+    def delete_statement(stmt_id: str):
         ok = db.delete_statement(stmt_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Statement non trovato")
         return {"status": "success", "deleted_id": stmt_id, "stats": db.get_stats()}
 
     @router.post("/api/decisions", dependencies=[Depends(require_mutation_auth)])
-    async def create_decision(payload: CreateDecisionRequest):
+    def create_decision(payload: CreateDecisionRequest):
         status_val = payload.status.upper()
         if status_val not in ("EVALUATING", "ADOPTED", "ABANDONED", "SUPERSEDED"):
             status_val = "ADOPTED"
@@ -266,7 +266,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "decision_id": dec_id, "stats": db.get_stats()}
 
     @router.patch("/api/decisions/{dec_id}", dependencies=[Depends(require_mutation_auth)])
-    async def update_decision(dec_id: str, payload: UpdateDecisionRequest):
+    def update_decision(dec_id: str, payload: UpdateDecisionRequest):
         status_val = payload.status.upper() if payload.status else None
         ok = db.update_decision(
             dec_id=dec_id,
@@ -278,14 +278,14 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "decision_id": dec_id}
 
     @router.delete("/api/decisions/{dec_id}", dependencies=[Depends(require_mutation_auth)])
-    async def delete_decision(dec_id: str):
+    def delete_decision(dec_id: str):
         ok = db.delete_decision(dec_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Decisione non trovata")
         return {"status": "success", "deleted_id": dec_id, "stats": db.get_stats()}
 
     @router.patch("/api/entities/{entity_id}", dependencies=[Depends(require_mutation_auth)])
-    async def update_entity(entity_id: str, payload: UpdateEntityRequest):
+    def update_entity(entity_id: str, payload: UpdateEntityRequest):
         ok = db.update_entity(
             entity_id=entity_id,
             name=payload.name,
@@ -296,7 +296,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "entity_id": entity_id}
 
     @router.delete("/api/entities/{entity_id}", dependencies=[Depends(require_mutation_auth)])
-    async def delete_entity(entity_id: str):
+    def delete_entity(entity_id: str):
         ok = db.delete_entity(entity_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Entità non trovata")
@@ -305,7 +305,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
     # --- Knowledge Graph Relations Endpoints (Issue #30) ---
 
     @router.get("/api/relations")
-    async def list_relations(
+    def list_relations(
         entity_id: Optional[str] = None,
         relation_type: Optional[str] = None,
         limit: int = 100,
@@ -314,7 +314,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return db.get_relations(entity_id=entity_id, relation_type=relation_type, limit=limit, offset=offset)
 
     @router.post("/api/relations", dependencies=[Depends(require_mutation_auth)])
-    async def create_relation(payload: CreateRelationRequest):
+    def create_relation(payload: CreateRelationRequest):
         from_ent = payload.from_entity.strip()
         to_ent = payload.to_entity.strip()
         if not from_ent or not to_ent or from_ent.lower() == to_ent.lower():
@@ -335,7 +335,7 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         return {"status": "success", "relation_id": rel_id}
 
     @router.delete("/api/relations/{rel_id}", dependencies=[Depends(require_mutation_auth)])
-    async def delete_relation(rel_id: str):
+    def delete_relation(rel_id: str):
         ok = db.delete_relation(rel_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Relazione non trovata")
@@ -344,18 +344,18 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
     # --- Batch Enrichment API Endpoints (Issue #7) ---
 
     @router.get("/api/enrich/status")
-    async def get_enrich_status():
+    def get_enrich_status():
         return enricher.get_status()
 
     @router.post("/api/enrich/start", dependencies=[Depends(require_mutation_auth)])
-    async def start_enrichment(payload: EnrichStartRequest):
+    def start_enrichment(payload: EnrichStartRequest):
         if enricher.is_running:
             return {"status": "already_running", "enrich_status": enricher.get_status()}
         enricher.start_background(limit=payload.limit, rebuild=payload.rebuild, delay=payload.delay)
         return {"status": "started", "enrich_status": enricher.get_status()}
 
     @router.post("/api/enrich/stop", dependencies=[Depends(require_mutation_auth)])
-    async def stop_enrichment():
+    def stop_enrichment():
         enricher.stop()
         return {"status": "stopped", "enrich_status": enricher.get_status()}
 

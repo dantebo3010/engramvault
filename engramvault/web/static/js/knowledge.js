@@ -209,36 +209,165 @@
         }
 
         let currentKnowledgeView = 'entities';
+        let activeReviewFilter = 'all';
 
         function switchKnowledgeView(view) {
             currentKnowledgeView = view;
             const btnEntities = document.getElementById('btn-view-entities');
             const btnRelations = document.getElementById('btn-view-relations');
+            const btnReview = document.getElementById('btn-view-review');
             const entContainer = document.getElementById('entities-container');
             const relContainer = document.getElementById('relations-container');
+            const revContainer = document.getElementById('review-queue-container');
             const btnAddFact = document.getElementById('btn-add-fact');
             const btnAddRel = document.getElementById('btn-add-relation');
             const catFilter = document.getElementById('entity-cat-filter');
 
+            const inactiveCls = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 border border-transparent hover:text-white transition flex items-center gap-1.5';
+            if (btnEntities) btnEntities.className = inactiveCls;
+            if (btnRelations) btnRelations.className = inactiveCls;
+            if (btnReview) btnReview.className = inactiveCls;
+            if (entContainer) entContainer.classList.add('hidden');
+            if (relContainer) relContainer.classList.add('hidden');
+            if (revContainer) revContainer.classList.add('hidden');
+            if (btnAddFact) btnAddFact.classList.add('hidden');
+            if (btnAddRel) btnAddRel.classList.add('hidden');
+            if (catFilter) catFilter.classList.add('hidden');
+
             if (view === 'relations') {
-                if (btnEntities) btnEntities.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 border border-transparent hover:text-white transition';
-                if (btnRelations) btnRelations.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-600/30 text-indigo-400 border border-indigo-500/30 transition';
-                if (entContainer) entContainer.classList.add('hidden');
+                if (btnRelations) btnRelations.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-600/30 text-indigo-400 border border-indigo-500/30 transition flex items-center gap-1.5';
                 if (relContainer) relContainer.classList.remove('hidden');
-                if (btnAddFact) btnAddFact.classList.add('hidden');
                 if (btnAddRel) btnAddRel.classList.remove('hidden');
-                if (catFilter) catFilter.classList.add('hidden');
                 loadRelations();
+            } else if (view === 'review') {
+                if (btnReview) btnReview.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-600/30 text-amber-300 border border-amber-500/30 transition flex items-center gap-1.5';
+                if (revContainer) revContainer.classList.remove('hidden');
+                loadReviewQueue(activeReviewFilter);
             } else {
-                if (btnEntities) btnEntities.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 transition';
-                if (btnRelations) btnRelations.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400 border border-transparent hover:text-white transition';
+                if (btnEntities) btnEntities.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 transition flex items-center gap-1.5';
                 if (entContainer) entContainer.classList.remove('hidden');
-                if (relContainer) relContainer.classList.add('hidden');
                 if (btnAddFact) btnAddFact.classList.remove('hidden');
-                if (btnAddRel) btnAddRel.classList.add('hidden');
                 if (catFilter) catFilter.classList.remove('hidden');
                 loadEntities();
             }
+        }
+
+        async function loadReviewQueue(filterType = 'all') {
+            activeReviewFilter = filterType || 'all';
+            const c = document.getElementById('review-queue-container');
+            if (!c) return;
+            try {
+                const url = activeReviewFilter === 'all'
+                    ? '/api/curation/review-queue?limit=50'
+                    : `/api/curation/review-queue?item_type=${encodeURIComponent(activeReviewFilter)}&limit=50`;
+                const res = await fetch(url);
+                if (!res.ok) {
+                    c.innerHTML = `<div class="glass-panel p-4 rounded-xl text-xs text-rose-400">Impossibile caricare la Review Queue (HTTP ${res.status}).</div>`;
+                    return;
+                }
+                const data = await res.json();
+                const counts = data.counts || { conflicts: 0, stale_decisions: 0, low_confidence: 0, total: 0 };
+                const badge = document.getElementById('review-queue-badge');
+                if (badge) {
+                    badge.textContent = String(counts.total || 0);
+                    badge.classList.toggle('hidden', !counts.total);
+                }
+
+                const filterBar = `
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="loadReviewQueue('all')" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${activeReviewFilter === 'all' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-[#10141d] text-slate-400 border-cardborder hover:text-white'}">Tutti (${counts.total})</button>
+                        <button onclick="loadReviewQueue('conflict')" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${activeReviewFilter === 'conflict' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-[#10141d] text-slate-400 border-cardborder hover:text-white'}">Conflitti (${counts.conflicts})</button>
+                        <button onclick="loadReviewQueue('stale_decision')" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${activeReviewFilter === 'stale_decision' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-[#10141d] text-slate-400 border-cardborder hover:text-white'}">Decisioni Stale (${counts.stale_decisions})</button>
+                        <button onclick="loadReviewQueue('low_confidence')" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition ${activeReviewFilter === 'low_confidence' ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' : 'bg-[#10141d] text-slate-400 border-cardborder hover:text-white'}">Bassa Confidenza (${counts.low_confidence})</button>
+                    </div>
+                `;
+
+                const items = data.items || [];
+                if (items.length === 0) {
+                    c.innerHTML = `${filterBar}<div class="glass-panel p-8 rounded-xl text-center text-xs text-slate-400">Nessun elemento da revisionare in questa coda.</div>`;
+                    return;
+                }
+
+                const cards = items.map(item => {
+                    const safeId = escapeHtml(item.id);
+                    const typeMap = {
+                        conflict: { label: 'CONFLITTO', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+                        stale_decision: { label: 'DECISIONE STALE', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+                        low_confidence: { label: 'BASSA CONFIDENZA', cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' }
+                    };
+                    const meta = typeMap[item.item_type] || { label: escapeHtml(item.item_type), cls: 'bg-slate-700 text-slate-200 border-slate-600' };
+                    let actions = '';
+                    if (item.item_type === 'conflict') {
+                        actions = `
+                            <button onclick="resolveReviewConflict('${safeId}')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 transition">Risolvi conflitto</button>
+                            <button onclick="archiveReviewStatement('${safeId}')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-cardborder hover:text-white transition">Archivia (PAST)</button>
+                        `;
+                    } else if (item.item_type === 'stale_decision') {
+                        actions = `
+                            <button onclick="updateReviewDecision('${safeId}', 'ADOPTED')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 transition">Adotta</button>
+                            <button onclick="updateReviewDecision('${safeId}', 'ABANDONED')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-rose-600/20 text-rose-300 border border-rose-500/30 hover:bg-rose-600/30 transition">Abbandona</button>
+                        `;
+                    } else {
+                        actions = `
+                            <button onclick="promoteReviewStatement('${safeId}')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 transition">Promuovi a FACT</button>
+                            <button onclick="archiveReviewStatement('${safeId}')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-cardborder hover:text-white transition">Archivia (PAST)</button>
+                        `;
+                    }
+                    return `
+                        <div class="glass-panel p-4 rounded-xl border border-cardborder flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="space-y-1 min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${meta.cls}">${meta.label}</span>
+                                    <span class="text-xs font-semibold text-white truncate">${escapeHtml(item.title || '')}</span>
+                                    <span class="text-[10px] text-slate-500 font-mono">${escapeHtml((item.created_at || '').slice(0, 10))}</span>
+                                </div>
+                                <p class="text-xs text-slate-300">${escapeHtml(item.detail || '')}</p>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">${actions}</div>
+                        </div>
+                    `;
+                }).join('');
+
+                c.innerHTML = `${filterBar}<div class="space-y-2.5">${cards}</div>`;
+            } catch (err) {
+                console.error('Review queue error:', err);
+            }
+        }
+
+        async function resolveReviewConflict(stmtId) {
+            const res = await fetch(`/api/statements/${encodeURIComponent(stmtId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ conflict_json: '' })
+            });
+            if (res.ok) loadReviewQueue(activeReviewFilter);
+        }
+
+        async function archiveReviewStatement(stmtId) {
+            const res = await fetch(`/api/statements/${encodeURIComponent(stmtId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_current: 0 })
+            });
+            if (res.ok) loadReviewQueue(activeReviewFilter);
+        }
+
+        async function promoteReviewStatement(stmtId) {
+            const res = await fetch(`/api/statements/${encodeURIComponent(stmtId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ statement_type: 'FACT' })
+            });
+            if (res.ok) loadReviewQueue(activeReviewFilter);
+        }
+
+        async function updateReviewDecision(decId, newStatus) {
+            const res = await fetch(`/api/decisions/${encodeURIComponent(decId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: newStatus })
+            });
+            if (res.ok) loadReviewQueue(activeReviewFilter);
         }
 
         async function loadRelations() {

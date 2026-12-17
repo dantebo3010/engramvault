@@ -29,7 +29,11 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
         pip install -e .
-        pip install pytest httpx
+        pip install pytest ruff
+
+    - name: Lint (Ruff critical checks)
+      run: |
+        ruff check engramvault/ tests/ --select E9,F63,F7,F82
 
     - name: Run Test Suite
       run: |

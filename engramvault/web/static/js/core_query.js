@@ -110,6 +110,18 @@
             submitQuery();
         }
 
+        function safeHref(href) {
+            const raw = String(href || '').trim();
+            if (/^(https?:\/\/|mailto:|\/)/i.test(raw)) {
+                return encodeURI(raw);
+            }
+            return '#';
+        }
+
+        function safeDomId(val) {
+            return String(val || '').replace(/[^A-Za-z0-9_-]/g, '');
+        }
+
         function renderMarkdown(mdText, sources = [], facts = []) {
             if (!mdText) return '';
 
@@ -138,8 +150,8 @@
                 return match;
             });
 
-            // If marked.js is available from CDN, use it with custom link renderer
-            if (window.marked && typeof window.marked.parse === 'function') {
+            // If marked.js AND DOMPurify are available, use them with safe link renderer
+            if (window.marked && typeof window.marked.parse === 'function' && window.DOMPurify) {
                 const renderer = new marked.Renderer();
                 
                 renderer.link = function(hrefObj) {
@@ -158,14 +170,15 @@
                     }
 
                     if (convId) {
-                        return `<a href="javascript:void(0)" onclick="openModal('${escapeHtml(convId)}')" class="citation-link" title="Fai clic per aprire la chat originale">${svgIcon('file-text', 'w-3 h-3 text-slate-400')} <span>${escapeHtml(text)}</span> <span class="opacity-70">${svgIcon('arrow-right', 'w-2.5 h-2.5')}</span></a>`;
+                        const cleanId = safeDomId(convId);
+                        return `<a href="javascript:void(0)" onclick="openModal('${cleanId}')" class="citation-link" title="Fai clic per aprire la chat originale">${svgIcon('file-text', 'w-3 h-3 text-slate-400')} <span>${escapeHtml(text)}</span> <span class="opacity-70">${svgIcon('arrow-right', 'w-2.5 h-2.5')}</span></a>`;
                     }
-                    return `<a href="${encodeURI(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
+                    return `<a href="${safeHref(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
                 };
 
                 try {
                     const rawHtml = marked.parse(processed, { renderer: renderer, gfm: true, breaks: true });
-                    return window.DOMPurify ? DOMPurify.sanitize(rawHtml, { ADD_ATTR: ['target', 'onclick'] }) : rawHtml;
+                    return DOMPurify.sanitize(rawHtml, { ADD_ATTR: ['target', 'onclick'] });
                 } catch (err) {
                     console.warn('Marked parse error, using fallback:', err);
                 }
@@ -193,8 +206,8 @@
             html = html.replace(/\*\*(.*?)\*\*/gim, '<strong>$1</strong>');
             html = html.replace(/\*(.*?)\*/gim, '<em>$1</em>');
 
-            // Links with #conv-
-            html = html.replace(/\[(.*?)\]\(#conv-(.*?)\)/gim, '<a href="javascript:void(0)" onclick="openModal(\'$2\')" class="citation-link" title="Apri conversazione">' + svgIcon('file-text', 'w-3 h-3 text-slate-400') + ' <span>$1</span> <span class="opacity-70">' + svgIcon('arrow-right', 'w-2.5 h-2.5') + '</span></a>');
+            // Links with #conv- (strictly sanitize ID characters)
+            html = html.replace(/\[(.*?)\]\(#conv-([A-Za-z0-9_-]+)\)/gim, '<a href="javascript:void(0)" onclick="openModal(\'$2\')" class="citation-link" title="Apri conversazione">' + svgIcon('file-text', 'w-3 h-3 text-slate-400') + ' <span>$1</span> <span class="opacity-70">' + svgIcon('arrow-right', 'w-2.5 h-2.5') + '</span></a>');
             html = html.replace(/\[(.*?)\]\((https?:\/\/.*?)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 
             // Unordered list items
