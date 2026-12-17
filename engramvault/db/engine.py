@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from engramvault.adapters.base import NormalizedConversation
+from engramvault.db.migrations import get_user_version, run_migrations
 from engramvault.db.models import DecisionRecord, RelationRecord, StatementRecord
 from engramvault.db.repositories import (
     ContextRepository,
@@ -16,6 +17,11 @@ from engramvault.db.repositories import (
     GraphRepository,
     KnowledgeRepository,
     KnowledgeSearchRepository,
+)
+from engramvault.security.crypto import (
+    SecretCipher,
+    SecretDecryptionError,
+    is_secret_setting_key,
 )
 
 logger = logging.getLogger("engramvault.db")
@@ -32,11 +38,13 @@ def utc_now_iso() -> str:
 class Database:
     """Thread-safe SQLite facade for conversations, knowledge layer, graph, search, and settings."""
 
-    def __init__(self, db_path: Path | str):
+    def __init__(self, db_path: Path | str, master_key: Optional[str] = None):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if str(db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._epoch_lock = threading.Lock()
         self._vector_epoch = 0
+        self._cipher = SecretCipher(db_path=self.db_path, master_key=master_key)
         self._init_db()
 
         self._conversations = ConversationRepository(self.get_connection)
@@ -82,38 +90,34 @@ class Database:
         with self.get_connection() as conn:
             schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
             conn.executescript(schema_sql)
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
-            )
-            try:
-                s_cnt = conn.execute("SELECT COUNT(*) FROM statements").fetchone()[0]
-                sf_cnt = conn.execute("SELECT COUNT(*) FROM statements_fts").fetchone()[0]
-                if s_cnt > 0 and sf_cnt == 0:
-                    conn.execute(
-                        "INSERT INTO statements_fts(id, subject, predicate, object, notes) "
-                        "SELECT id, subject, predicate, object, COALESCE(notes, '') FROM statements"
-                    )
-                d_cnt = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
-                df_cnt = conn.execute("SELECT COUNT(*) FROM decisions_fts").fetchone()[0]
-                if d_cnt > 0 and df_cnt == 0:
-                    conn.execute(
-                        "INSERT INTO decisions_fts(id, topic, decision_text) "
-                        "SELECT id, topic, decision_text FROM decisions"
-                    )
-                conn.commit()
-            except Exception as exc:
-                logger.debug("FTS5 backfill skipped: %s", exc)
+            run_migrations(conn)
+        self.migrate_plaintext_secrets()
 
-            try:
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_chunks_embedding_not_null ON chunks(id) WHERE embedding IS NOT NULL"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_conv_provider_extref ON conversations(provider, external_ref)"
+    def get_schema_version(self) -> int:
+        with self.get_connection() as conn:
+            return get_user_version(conn)
+
+    def migrate_plaintext_secrets(self) -> int:
+        """Transparently encrypts any legacy plaintext secret rows in `settings`."""
+        migrated = 0
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            updates = []
+            for row in rows:
+                k = row["key"]
+                v = row["value"]
+                if is_secret_setting_key(k) and v and not self._cipher.is_encrypted(v):
+                    updates.append((self._cipher.encrypt(v), now_iso, k))
+            if updates:
+                conn.executemany(
+                    "UPDATE settings SET value = ?, updated_at = ? WHERE key = ?",
+                    updates,
                 )
                 conn.commit()
-            except Exception as exc:
-                logger.debug("chunks embedding index skipped: %s", exc)
+                migrated = len(updates)
+                logger.info("Encrypted %d legacy plaintext secret setting(s) at rest", migrated)
+        return migrated
 
     # --- Conversations ---
 
@@ -331,6 +335,7 @@ class Database:
         target_path: Optional[Path | str] = None,
         backup_dir: Optional[Path | str] = None,
         keep: int = 7,
+        strip_secrets: bool = False,
     ) -> Dict[str, Any]:
         """Creates an atomic, defragmented online SQLite backup using `VACUUM INTO` and rotates old snapshots."""
         t0 = time.perf_counter()
@@ -357,6 +362,19 @@ class Database:
 
         with self.get_connection() as conn:
             conn.execute("VACUUM INTO ?", (str(t_path_resolved),))
+
+        stripped_secrets = 0
+        if strip_secrets and t_path_resolved.exists():
+            bconn = sqlite3.connect(str(t_path_resolved))
+            try:
+                rows = bconn.execute("SELECT key FROM settings").fetchall()
+                secret_keys = [(r[0],) for r in rows if is_secret_setting_key(r[0])]
+                if secret_keys:
+                    bconn.executemany("DELETE FROM settings WHERE key = ?", secret_keys)
+                    bconn.commit()
+                    stripped_secrets = len(secret_keys)
+            finally:
+                bconn.close()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         size_bytes = t_path_resolved.stat().st_size if t_path_resolved.exists() else 0
@@ -446,18 +464,42 @@ class Database:
     def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self.get_connection() as conn:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-            return row["value"] if row else default
+            if not row:
+                return default
+            raw_val = row["value"]
+            if is_secret_setting_key(key) and raw_val:
+                try:
+                    return self._cipher.decrypt(raw_val)
+                except SecretDecryptionError:
+                    logger.warning(
+                        "Unable to decrypt secret setting '%s' (master key mismatch). Returning default.",
+                        key,
+                    )
+                    return default
+            return raw_val
 
     def set_setting(self, key: str, value: str):
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        stored_val = self._cipher.encrypt(value) if (is_secret_setting_key(key) and value) else value
         with self.get_connection() as conn:
             conn.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                (key, value, now_iso),
+                (key, stored_val, now_iso),
             )
             conn.commit()
 
-    def get_all_settings(self) -> Dict[str, str]:
+    def get_all_settings(self, decrypt_secrets: bool = True) -> Dict[str, str]:
         with self.get_connection() as conn:
-            return {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings").fetchall()}
+            out: Dict[str, str] = {}
+            for row in conn.execute("SELECT key, value FROM settings").fetchall():
+                k = row["key"]
+                v = row["value"]
+                if decrypt_secrets and is_secret_setting_key(k) and v:
+                    try:
+                        v = self._cipher.decrypt(v)
+                    except SecretDecryptionError:
+                        logger.warning("Unable to decrypt secret setting '%s' in get_all_settings", k)
+                        v = ""
+                out[k] = v
+            return out

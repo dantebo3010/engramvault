@@ -5,18 +5,22 @@ Security & Authentication Manager (Issues #15 & #22):
   with random per-password PBKDF2 salt (S-02) and cryptographic timestamp expiration (S-06/S-07).
 """
 
+from __future__ import annotations
+
 import hashlib
 import hmac
 import os
 import secrets
 import time
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from fastapi import Request
 
 from engramvault.config import API_TOKEN as ENV_API_TOKEN
 from engramvault.config import WEB_PASSWORD as ENV_WEB_PASSWORD
-from engramvault.db.engine import Database
+
+if TYPE_CHECKING:
+    from engramvault.db.engine import Database
 
 COOKIE_NAME = "memoria_session"
 SESSION_MAX_AGE_SECONDS = 86400 * 30  # 30 days
