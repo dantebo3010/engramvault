@@ -57,21 +57,18 @@ def test_gemini_api_key_in_header_not_url():
     captured_req = {}
 
     class DummyResp:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
+        def raise_for_status(self):
             pass
 
-        def read(self):
-            return json.dumps({"embedding": {"values": [0.1] * 384}}).encode("utf-8")
+        def json(self):
+            return {"embedding": {"values": [0.1] * 384}}
 
-    def fake_urlopen(req, timeout=8):
-        captured_req["url"] = req.full_url
-        captured_req["headers"] = dict(req.header_items())
+    def fake_httpx_post(url, json=None, headers=None, timeout=8.0):
+        captured_req["url"] = url
+        captured_req["headers"] = dict(headers or {})
         return DummyResp()
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("engramvault.search.embeddings.httpx.post", side_effect=fake_httpx_post):
         vec = eng._embed_via_api("hello world")
         assert vec is not None
         assert len(vec) == 384

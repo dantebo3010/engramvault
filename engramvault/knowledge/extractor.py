@@ -8,52 +8,13 @@ from typing import Any, Dict, List, Optional
 from engramvault.adapters.base import NormalizedConversation
 from engramvault.db.engine import Database
 from engramvault.db.models import DecisionRecord, StatementRecord
+from engramvault.knowledge.taxonomy import (
+    get_category_keywords,
+    get_stop_exact_subjects,
+)
 
-# Audio gear, cassette, homelab, dev and personal entity keywords for categorizing
-CATEGORY_KEYWORDS: Dict[str, List[str]] = {
-    "audiocassette": [
-        "tdk", "maxell", "sony hf", "sony ufx", "sony ux", "basf", "cassetta", "audiocassetta",
-        "nastro magnetico", "type ii", "type i", "type iv", "metal tape", "avilyn", "ferrocromo", "c-60", "c-90",
-    ],
-    "audio_interface": [
-        "audient", "zen go", "focusrite", "motu", "scarlett", "rme", "interfaccia audio", "scheda audio", "audio interface",
-    ],
-    "hardware_deck": [
-        "nakamichi", "walkman", "teac", "tape deck", "piastra a cassette", "registratore a cassette",
-        "capstan", "pinch roller", "cinghia", "cinghie",
-    ],
-    "audio_pro_studio": [
-        "mixer", "preamp", "preamplificatore", "shure sm7b", "shure sm58", "monitor da studio",
-        "cuffie monitor", "microfono", "compressore", "outboard", "cavo bilanciato", "xlr", "akg",
-        "sennheiser", "beyerdynamic", "fonoassorbente", "acustico", "mastering",
-    ],
-    "ham_radio": [
-        "yaesu", "icom", "kenwood", "radioamatore", "antenne", "balun", "dipolo", "accordatore",
-        "hf", "vhf", "uhf", "nominativo", "qrz", "cw", "ssb", "ricetrasmettitore", "baofeng", "qso", "swr",
-    ],
-    "homelab_infra": [
-        "proxmox", "docker", "reverse proxy", "nginx", "npm", "vlan", "tailscale", "zfs", "raid",
-        "dns", "pi-hole", "pihole", "lxc", "router", "switch", "pve", "synology", "nas", "truenas", "opnsense", "wireguard",
-    ],
-    "hardware_pc": [
-        "cpu", "gpu", "rtx", "amd", "intel", "ram", "nvme", "ssd", "alimentatore", "motherboard",
-        "scheda madre", "vram", "pc fisso", "workstation", "thinkpad", "ryzen", "n100",
-    ],
-    "software": [
-        "fastapi", "sqlite", "python", "docker compose", "react", "vue", "gitlab", "typescript",
-        "javascript", "bash", "linux", "git", "css", "html", "pwa", "api", "rest", "sdk", "postgres", "redis",
-    ],
-    "project": [
-        "livellatore", "quattrotracce", "engramvault", "memoria", "digestly", "openstorybox",
-        "cozytabs", "eggonomics", "pingsentry", "jar", "checkdns", "hyphencheck", "trucksavekit",
-    ],
-    "cooking": [
-        "ricetta", "impasto", "pizza", "lievito", "farina", "idratazione", "maturazione", "forno",
-    ],
-    "personal_life": [
-        "viaggio", "vacanza", "salute", "casa", "auto", "spesa", "medico", "palestra",
-    ],
-}
+# Backwards-compatible module-level aliases backed by configurable taxonomy (Issue #24)
+CATEGORY_KEYWORDS: Dict[str, List[str]] = get_category_keywords()
 
 _STOP_PREFIXES = (
     "di ", "del ", "dello ", "della ", "dei ", "degli ", "delle ",
@@ -65,13 +26,7 @@ _STOP_PREFIXES = (
     "che ", "non ", "solo ", "adesso ", "ora ", "fino ", "appeso ", "abbonamento ",
 )
 
-_STOP_EXACT_SUBJECTS = {
-    "di", "da", "in", "su", "con", "per", "tra", "fra", "a", "e", "ed", "o",
-    "cose", "tutto", "niente", "qualcosa", "tempo", "queste", "questi", "questo", "questa",
-    "personale", "consigliati", "consigliato", "in questo momento", "mi sembra ragionevole",
-    "professionale da scrivania", "del sito", "su amazon", "da faba", "x", "y",
-    "abbonamento e", "solo claude", "adesso claude",
-}
+_STOP_EXACT_SUBJECTS = get_stop_exact_subjects()
 
 _CENTROID_CACHE: Dict[str, List[float]] = {}
 _SHARED_NATIVE_EMBEDDER: Optional[Any] = None
@@ -93,7 +48,7 @@ def _get_category_centroids(embedder: Optional[Any] = None) -> Dict[str, List[fl
         return _CENTROID_CACHE
     eng = _get_native_embedder(embedder)
     centroids: Dict[str, List[float]] = {}
-    for cat, kws in CATEGORY_KEYWORDS.items():
+    for cat, kws in get_category_keywords().items():
         seed_text = f"{cat.replace('_', ' ')} " + " ".join(kws)
         vec = eng.embed_text(seed_text)
         norm = math.sqrt(sum(x * x for x in vec))
@@ -113,7 +68,7 @@ def is_valid_entity_candidate(item: str) -> bool:
     if any(ch in clean for ch in ('"', "'", "`", "\\", "/", "{", "}", "[", "]")):
         return False
     low = clean.lower()
-    if low in _STOP_EXACT_SUBJECTS:
+    if low in get_stop_exact_subjects():
         return False
     if any(low.startswith(pref) for pref in _STOP_PREFIXES):
         return False
@@ -195,7 +150,7 @@ def guess_category(
             pass
 
     # Stage 2: Static Keyword Matching
-    for cat, kws in CATEGORY_KEYWORDS.items():
+    for cat, kws in get_category_keywords().items():
         if any(kw in lower for kw in kws):
             return cat
 

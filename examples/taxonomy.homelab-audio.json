@@ -1,0 +1,19 @@
+{
+  "merge": true,
+  "category_keywords": {
+    "ham_radio": [
+      "yaesu", "icom", "kenwood", "radioamatore", "antenne", "balun", "dipolo", "accordatore",
+      "hf", "vhf", "uhf", "nominativo", "qrz", "cw", "ssb", "ricetrasmettitore", "baofeng", "qso", "swr"
+    ],
+    "project": [
+      "livellatore", "quattrotracce", "engramvault", "memoria", "digestly", "openstorybox",
+      "cozytabs", "eggonomics", "pingsentry", "jar", "checkdns", "hyphencheck", "trucksavekit"
+    ]
+  },
+  "stop_exact_subjects": [
+    "da faba"
+  ],
+  "semantic_concept_clusters": [
+    ["radio", "ham", "radioamatore", "antenna", "hf", "vhf", "uhf", "qso", "swr", "transceiver"]
+  ]
+}

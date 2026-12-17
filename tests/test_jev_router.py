@@ -154,8 +154,8 @@ def test_jev_timeout_and_error_handling(tmp_path, monkeypatch):
         import socket
         raise socket.timeout("Connection timed out")
 
-    import urllib.request
-    monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen_timeout)
+    import httpx
+    monkeypatch.setattr(httpx, "post", mock_urlopen_timeout)
 
     decision = jev.route_query_decision("What did I decide for proxmox?")
     assert decision["engine"] == "local_heuristic"

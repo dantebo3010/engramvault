@@ -1,9 +1,10 @@
 import json
 import os
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Dict, List, Optional
+
+import httpx
+
 from engramvault.db.engine import Database
 
 # Provider metadata and known out-of-the-box models
@@ -294,75 +295,75 @@ class SettingsManager:
             if prov == "gemini":
                 if not api_key:
                     return {"status": "error", "message": "API key mancante per Gemini", "models": self.get_models_for_provider(prov)}
-                url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
-                req = urllib.request.Request(url, method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    raw_models = data.get("models", [])
-                    skip_patterns = (
-                        "-tuning", "-image", "-tts", "-transcribe",
-                        "robotics", "computer-use", "customtools", "gemini-2.5-flash",
-                    )
-                    for rm in raw_models:
-                        name = rm.get("name", "").replace("models/", "")
-                        methods = rm.get("supportedGenerationMethods", [])
-                        if "generateContent" in methods and "gemini" in name.lower() and not any(p in name.lower() for p in skip_patterns):
-                            fetched.append(name)
-                    priority = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-pro-latest"]
-                    fetched.sort(key=lambda x: priority.index(x) if x in priority else 99)
+                url = "https://generativelanguage.googleapis.com/v1beta/models"
+                resp = httpx.get(url, headers={"x-goog-api-key": api_key}, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                raw_models = data.get("models", [])
+                skip_patterns = (
+                    "-tuning", "-image", "-tts", "-transcribe",
+                    "robotics", "computer-use", "customtools", "gemini-2.5-flash",
+                )
+                for rm in raw_models:
+                    name = rm.get("name", "").replace("models/", "")
+                    methods = rm.get("supportedGenerationMethods", [])
+                    if "generateContent" in methods and "gemini" in name.lower() and not any(p in name.lower() for p in skip_patterns):
+                        fetched.append(name)
+                priority = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-pro-latest"]
+                fetched.sort(key=lambda x: priority.index(x) if x in priority else 99)
 
             elif prov == "anthropic":
                 if not api_key:
                     return {"status": "error", "message": "API key mancante per Anthropic", "models": self.get_models_for_provider(prov)}
                 url = f"{base_url}/models"
                 headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-                req = urllib.request.Request(url, headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    for m in data.get("data", []):
-                        mid = m.get("id")
-                        if mid:
-                            fetched.append(mid)
+                resp = httpx.get(url, headers=headers, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                for m in data.get("data", []):
+                    mid = m.get("id")
+                    if mid:
+                        fetched.append(mid)
 
             elif prov in ("openai", "deepseek", "grok"):
                 if not api_key and prov != "qwen":
                     return {"status": "error", "message": f"API key mancante per {prov}", "models": self.get_models_for_provider(prov)}
                 url = f"{base_url}/models"
                 headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                req = urllib.request.Request(url, headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    for m in data.get("data", []):
-                        mid = m.get("id")
-                        if not mid:
-                            continue
-                        if prov == "openai":
-                            if mid.startswith(("gpt-4", "o1", "o3", "chatgpt")):
-                                fetched.append(mid)
-                        else:
+                resp = httpx.get(url, headers=headers, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                for m in data.get("data", []):
+                    mid = m.get("id")
+                    if not mid:
+                        continue
+                    if prov == "openai":
+                        if mid.startswith(("gpt-4", "o1", "o3", "chatgpt")):
                             fetched.append(mid)
+                    else:
+                        fetched.append(mid)
 
             elif prov == "qwen":
                 # Check OpenAI-compatible /v1/models or Ollama /api/tags
                 models_url = f"{base_url}/models"
                 headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                req = urllib.request.Request(models_url, headers=headers, method="GET")
                 try:
-                    with urllib.request.urlopen(req, timeout=6) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        for m in data.get("data", []):
-                            if m.get("id"):
-                                fetched.append(m["id"])
+                    resp = httpx.get(models_url, headers=headers, timeout=6.0)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    for m in data.get("data", []):
+                        if m.get("id"):
+                            fetched.append(m["id"])
                 except Exception:
                     # Fallback to Ollama native /api/tags
                     root_url = base_url.replace("/v1", "")
                     tags_url = f"{root_url}/api/tags"
-                    req2 = urllib.request.Request(tags_url, method="GET")
-                    with urllib.request.urlopen(req2, timeout=6) as resp2:
-                        data2 = json.loads(resp2.read().decode("utf-8"))
-                        for m in data2.get("models", []):
-                            if m.get("name"):
-                                fetched.append(m["name"])
+                    resp2 = httpx.get(tags_url, timeout=6.0)
+                    resp2.raise_for_status()
+                    data2 = resp2.json()
+                    for m in data2.get("models", []):
+                        if m.get("name"):
+                            fetched.append(m["name"])
 
             if fetched:
                 # Merge existing defaults/custom models to never lose user models

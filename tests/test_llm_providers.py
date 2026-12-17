@@ -235,7 +235,7 @@ def test_provider_resilience_and_retry():
     provider = AnthropicProvider(api_key="sk-test", base_url="https://api.anthropic.com/v1")
     
     # Test network failure / 500 returns None gracefully without exception
-    with patch("urllib.request.urlopen", side_effect=Exception("Connection refused")):
+    with patch("engramvault.llm.base.httpx.post", side_effect=Exception("Connection refused")):
         res = provider.generate([{"role": "user", "content": "Test"}])
         assert res is None
 

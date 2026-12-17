@@ -3,8 +3,9 @@
 import ast
 import json
 import time
-import urllib.request
 from typing import Any, Dict, Optional
+
+import httpx
 
 
 def _unwrap_jev_payload(parsed: Any) -> Any:
@@ -67,25 +68,25 @@ def call_jev_primitives(
             "response_format": {"type": "json_object"},
         }
 
-        req = urllib.request.Request(
+        resp = httpx.post(
             endpoint,
-            data=json.dumps(body).encode("utf-8"),
+            json=body,
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {cfg['api_key']}",
                 "HTTP-Referer": "https://github.com/gaskb/engramvault",
                 "X-Title": "EngramVault (System 1 Router)",
             },
-            method="POST",
+            timeout=cfg["timeout"],
         )
-        with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-            content = raw.get("choices", [{}])[0].get("message", {}).get("content", "{}")
-            parsed = _unwrap_jev_payload(json.loads(content))
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            stats["calls_succeeded"] += 1
-            stats["last_latency_ms"] = round(elapsed, 1)
-            return parsed
+        resp.raise_for_status()
+        raw = resp.json()
+        content = raw.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+        parsed = _unwrap_jev_payload(json.loads(content))
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        stats["calls_succeeded"] += 1
+        stats["last_latency_ms"] = round(elapsed, 1)
+        return parsed
     except Exception as exc:
         stats["local_fallbacks"] += 1
         stats["last_error"] = str(exc)

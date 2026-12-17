@@ -158,16 +158,13 @@ def test_docker_files_consolidated():
 
 class _FakeHTTPResponse:
     def __init__(self, payload: dict):
-        self._body = json.dumps(payload).encode("utf-8")
+        self._payload = payload
 
-    def read(self):
-        return self._body
+    def raise_for_status(self):
+        pass
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
+    def json(self):
+        return self._payload
 
 
 def test_embed_batch_native_preserves_empty_and_matches_single():
@@ -186,17 +183,16 @@ def test_embed_batch_openai_uses_batched_http_calls_and_sorts_by_index():
     eng = EmbeddingEngine(backend="openai", api_url="https://api.example.com/v1", api_key="sk-test", model_name="text-embedding-3-small")
     calls = []
 
-    def fake_urlopen(req, timeout=15):
-        body = json.loads(req.data.decode("utf-8"))
-        calls.append(body["input"])
+    def fake_post(url, json=None, headers=None, timeout=15.0):
+        calls.append(json["input"])
         # Return out-of-order indices to verify index sorting
         data_items = [
             {"index": i, "embedding": [float(i + 1)] + [0.0] * (EMBEDDING_DIM - 1)}
-            for i in reversed(range(len(body["input"])))
+            for i in reversed(range(len(json["input"])))
         ]
         return _FakeHTTPResponse({"data": data_items})
 
-    with patch("engramvault.search.embeddings.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("engramvault.search.embeddings.httpx.post", side_effect=fake_post):
         vecs = eng.embed_batch(["a", "b", "c", "d", "e"], batch_size=2)
 
     assert len(calls) == 3  # 2 + 2 + 1
@@ -208,15 +204,14 @@ def test_embed_batch_gemini_uses_batch_embed_contents_and_fallback_on_error():
     eng = EmbeddingEngine(backend="gemini", api_key="gem-test", model_name="text-embedding-004")
     seen_urls = []
 
-    def fake_gemini_ok(req, timeout=15):
-        seen_urls.append(req.full_url)
-        assert req.headers.get("X-goog-api-key") == "gem-test"
-        body = json.loads(req.data.decode("utf-8"))
+    def fake_gemini_ok(url, json=None, headers=None, timeout=15.0):
+        seen_urls.append(url)
+        assert (headers or {}).get("x-goog-api-key") == "gem-test"
         return _FakeHTTPResponse(
-            {"embeddings": [{"values": [1.0] + [0.0] * (EMBEDDING_DIM - 1)} for _ in body["requests"]]}
+            {"embeddings": [{"values": [1.0] + [0.0] * (EMBEDDING_DIM - 1)} for _ in json["requests"]]}
         )
 
-    with patch("engramvault.search.embeddings.urllib.request.urlopen", side_effect=fake_gemini_ok):
+    with patch("engramvault.search.embeddings.httpx.post", side_effect=fake_gemini_ok):
         vecs = eng.embed_batch(["hello", "world"], batch_size=10)
 
     assert len(seen_urls) == 1
@@ -224,7 +219,7 @@ def test_embed_batch_gemini_uses_batch_embed_contents_and_fallback_on_error():
     assert len(vecs) == 2
 
     # Timeout / malformed payload fallback must return native vectors without raising
-    with patch("engramvault.search.embeddings.urllib.request.urlopen", side_effect=TimeoutError("timeout")):
+    with patch("engramvault.search.embeddings.httpx.post", side_effect=TimeoutError("timeout")):
         fallback_vecs = eng.embed_batch(["Proxmox homelab", "Docker compose"], batch_size=2)
 
     assert len(fallback_vecs) == 2

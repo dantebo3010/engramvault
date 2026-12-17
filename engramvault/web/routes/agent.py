@@ -84,7 +84,7 @@ def build_agent_router(db: Database, planner: QueryPlanner) -> APIRouter:
         if not verify_agent_request(request, db):
             raise HTTPException(
                 status_code=401,
-                detail="Unauthorized: valid Authorization: Bearer <MEMORIA_API_TOKEN> required.",
+                detail="Unauthorized: valid Authorization: Bearer <ENGRAMVAULT_API_TOKEN> required.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 

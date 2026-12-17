@@ -1,6 +1,6 @@
 """SQLite Database facade delegating domain persistence to focused repositories."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import sqlite3
 import threading
@@ -327,6 +327,126 @@ class Database:
 
     def find_duplicate_entities(self, category: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         return self._graph.find_duplicate_entities(category=category, limit=limit)
+
+    def get_curation_review_queue(
+        self,
+        item_type: Optional[str] = None,
+        stale_days: int = 30,
+        confidence_threshold: float = 0.7,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """
+        Aggregates actionable curation items for periodic review (Issue #26):
+        - `conflict`: current statements with unresolved `conflict_json`
+        - `stale_decision`: decisions still in `EVALUATING` older than `stale_days`
+        - `low_confidence`: current statements with `confidence < confidence_threshold`
+        """
+        cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=max(0, int(stale_days)))).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        items: List[Dict[str, Any]] = []
+
+        with self.get_connection() as conn:
+            conflicts_rows = conn.execute(
+                """
+                SELECT id, statement_type, subject, predicate, object, confidence, valid_from, conflict_json, source_conversation_id
+                FROM statements
+                WHERE is_current = 1 AND conflict_json IS NOT NULL AND TRIM(conflict_json) != ''
+                ORDER BY valid_from DESC
+                """
+            ).fetchall()
+
+            stale_rows = conn.execute(
+                """
+                SELECT id, topic, decision_text, status, decided_at, source_conversation_id
+                FROM decisions
+                WHERE status = 'EVALUATING' AND decided_at <= ?
+                ORDER BY decided_at ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+            low_conf_rows = conn.execute(
+                """
+                SELECT id, statement_type, subject, predicate, object, confidence, valid_from, source_conversation_id
+                FROM statements
+                WHERE is_current = 1 AND confidence < ?
+                ORDER BY confidence ASC, valid_from DESC
+                """,
+                (float(confidence_threshold),),
+            ).fetchall()
+
+        if item_type in (None, "", "all", "conflict"):
+            for r in conflicts_rows:
+                items.append(
+                    {
+                        "item_type": "conflict",
+                        "id": r["id"],
+                        "title": f"{r['subject']} · {r['predicate']}",
+                        "detail": r["object"],
+                        "created_at": r["valid_from"],
+                        "metadata": {
+                            "statement_type": r["statement_type"],
+                            "confidence": r["confidence"],
+                            "conflict_json": r["conflict_json"],
+                            "source_conversation_id": r["source_conversation_id"],
+                        },
+                    }
+                )
+
+        if item_type in (None, "", "all", "stale_decision"):
+            for r in stale_rows:
+                items.append(
+                    {
+                        "item_type": "stale_decision",
+                        "id": r["id"],
+                        "title": r["topic"],
+                        "detail": r["decision_text"],
+                        "created_at": r["decided_at"],
+                        "metadata": {
+                            "status": r["status"],
+                            "source_conversation_id": r["source_conversation_id"],
+                        },
+                    }
+                )
+
+        if item_type in (None, "", "all", "low_confidence"):
+            for r in low_conf_rows:
+                items.append(
+                    {
+                        "item_type": "low_confidence",
+                        "id": r["id"],
+                        "title": f"{r['subject']} · {r['predicate']}",
+                        "detail": r["object"],
+                        "created_at": r["valid_from"],
+                        "metadata": {
+                            "statement_type": r["statement_type"],
+                            "confidence": r["confidence"],
+                            "source_conversation_id": r["source_conversation_id"],
+                        },
+                    }
+                )
+
+        safe_offset = max(0, int(offset))
+        safe_limit = max(1, min(200, int(limit)))
+        page = items[safe_offset : safe_offset + safe_limit]
+
+        return {
+            "status": "success",
+            "counts": {
+                "conflicts": len(conflicts_rows),
+                "stale_decisions": len(stale_rows),
+                "low_confidence": len(low_conf_rows),
+                "total": len(conflicts_rows) + len(stale_rows) + len(low_conf_rows),
+            },
+            "filtered_total": len(items),
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "stale_days": stale_days,
+            "confidence_threshold": confidence_threshold,
+            "items": page,
+        }
 
     # --- Backup & Maintenance (Issue #16) ---
 

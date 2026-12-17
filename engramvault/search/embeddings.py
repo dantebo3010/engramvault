@@ -1,31 +1,21 @@
 import array
 import hashlib
-import json
 import logging
 import math
 import os
 import re
-import urllib.request
 from typing import Any, Dict, List, Optional
 
+import httpx
+
 from engramvault.config import EMBEDDING_BACKEND, EMBEDDING_MODEL
+from engramvault.knowledge.taxonomy import get_semantic_concept_clusters
 
 logger = logging.getLogger("engramvault.search.embeddings")
 EMBEDDING_DIM = 384
 
-# Multilingual semantic concept clusters for zero-dependency cross-lingual & conceptual matching
-SEMANTIC_CONCEPT_CLUSTERS: List[List[str]] = [
-    ["audio", "sound", "suono", "acustico", "acoustic", "fonoassorbente", "isolamento", "studio", "mixing", "mastering"],
-    ["interface", "scheda", "preamp", "preamplificatore", "converter", "convertitore", "adat", "xlr", "dsp", "fpga", "headroom", "latenza", "latency"],
-    ["tape", "cassetta", "cassette", "nastro", "bias", "chrome", "cromo", "ferro", "type", "saturazione", "saturation", "analog", "analogico", "deck", "portastudio"],
-    ["rock", "guitar", "chitarra", "drums", "batteria", "distortion", "distorsione", "band", "live", "brano", "track", "mix"],
-    ["homelab", "server", "proxmox", "vm", "lxc", "container", "docker", "compose", "node", "nodo", "selfhosted", "cluster"],
-    ["network", "rete", "dns", "pihole", "https", "ssl", "tls", "certificato", "certificate", "proxy", "nginx", "vlan", "wireguard", "vpn", "lan"],
-    ["storage", "nas", "disk", "disco", "ssd", "nvme", "raid", "zfs", "backup", "smb", "nfs", "terabyte", "archivio"],
-    ["ai", "llm", "agent", "agente", "mcp", "prompt", "embedding", "vector", "rag", "memory", "memoria", "knowledge", "model", "modello", "token"],
-    ["inventory", "inventario", "owned", "possiedo", "posseduto", "bought", "acquistato", "sold", "venduto", "setup", "gear", "hardware", "attrezzatura"],
-    ["decision", "decisione", "scelta", "choice", "adopted", "adottato", "abandoned", "scartato", "architecture", "architettura", "valutazione"],
-]
+# Backwards-compatible alias backed by configurable taxonomy (Issue #24)
+SEMANTIC_CONCEPT_CLUSTERS: List[List[str]] = get_semantic_concept_clusters()
 
 
 def _stable_hash(text: str, seed: int = 0) -> int:
@@ -144,20 +134,20 @@ class EmbeddingEngine:
                     "content": {"parts": [{"text": text[:4000]}]},
                     "outputDimensionality": EMBEDDING_DIM,
                 }
-                req = urllib.request.Request(
+                resp = httpx.post(
                     url,
-                    data=json.dumps(payload).encode("utf-8"),
+                    json=payload,
                     headers={
                         "Content-Type": "application/json",
                         "x-goog-api-key": key,
                     },
-                    method="POST",
+                    timeout=8.0,
                 )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    values = data.get("embedding", {}).get("values", [])
-                    if values:
-                        return _project_to_dim(values, EMBEDDING_DIM)
+                resp.raise_for_status()
+                data = resp.json()
+                values = data.get("embedding", {}).get("values", [])
+                if values:
+                    return _project_to_dim(values, EMBEDDING_DIM)
 
             # 2. Ollama or OpenAI-compatible /v1/embeddings
             base = (
@@ -171,17 +161,17 @@ class EmbeddingEngine:
             if self.api_key and self.api_key != "dummy":
                 headers["Authorization"] = f"Bearer {self.api_key}"
 
-            req = urllib.request.Request(
+            resp = httpx.post(
                 endpoint,
-                data=json.dumps({"model": model, "input": text[:4000]}).encode("utf-8"),
+                json={"model": model, "input": text[:4000]},
                 headers=headers,
-                method="POST",
+                timeout=8.0,
             )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                arr = data.get("data", [])
-                if arr and "embedding" in arr[0]:
-                    return _project_to_dim(arr[0]["embedding"], EMBEDDING_DIM)
+            resp.raise_for_status()
+            data = resp.json()
+            arr = data.get("data", [])
+            if arr and "embedding" in arr[0]:
+                return _project_to_dim(arr[0]["embedding"], EMBEDDING_DIM)
         except Exception as exc:
             logger.debug("External embedding API call failed, falling back to local vector: %s", exc)
             return None
@@ -211,20 +201,20 @@ class EmbeddingEngine:
                         for t in texts
                     ]
                 }
-                req = urllib.request.Request(
+                resp = httpx.post(
                     url,
-                    data=json.dumps(payload).encode("utf-8"),
+                    json=payload,
                     headers={
                         "Content-Type": "application/json",
                         "x-goog-api-key": key,
                     },
-                    method="POST",
+                    timeout=15.0,
                 )
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    items = data.get("embeddings", [])
-                    if len(items) == len(texts):
-                        return [_project_to_dim(item.get("values", []), EMBEDDING_DIM) for item in items]
+                resp.raise_for_status()
+                data = resp.json()
+                items = data.get("embeddings", [])
+                if len(items) == len(texts):
+                    return [_project_to_dim(item.get("values", []), EMBEDDING_DIM) for item in items]
                 return None
 
             # 2. Ollama or OpenAI-compatible /v1/embeddings (accepts list input)
@@ -239,19 +229,19 @@ class EmbeddingEngine:
             if self.api_key and self.api_key != "dummy":
                 headers["Authorization"] = f"Bearer {self.api_key}"
 
-            req = urllib.request.Request(
+            resp = httpx.post(
                 endpoint,
-                data=json.dumps({"model": model, "input": [t[:4000] for t in texts]}).encode("utf-8"),
+                json={"model": model, "input": [t[:4000] for t in texts]},
                 headers=headers,
-                method="POST",
+                timeout=15.0,
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                arr = data.get("data", [])
-                if len(arr) == len(texts) and all("embedding" in item for item in arr):
-                    if all("index" in item for item in arr):
-                        arr = sorted(arr, key=lambda item: item["index"])
-                    return [_project_to_dim(item["embedding"], EMBEDDING_DIM) for item in arr]
+            resp.raise_for_status()
+            data = resp.json()
+            arr = data.get("data", [])
+            if len(arr) == len(texts) and all("embedding" in item for item in arr):
+                if all("index" in item for item in arr):
+                    arr = sorted(arr, key=lambda item: item["index"])
+                return [_project_to_dim(item["embedding"], EMBEDDING_DIM) for item in arr]
         except Exception as exc:
             logger.debug("External batch embedding API call failed, falling back to local vectors: %s", exc)
             return None
@@ -268,7 +258,7 @@ class EmbeddingEngine:
         word_set = set(words)
 
         # Activate semantic concept dimensions when any synonym/concept in a cluster appears
-        for cluster_idx, cluster_terms in enumerate(SEMANTIC_CONCEPT_CLUSTERS):
+        for cluster_idx, cluster_terms in enumerate(get_semantic_concept_clusters()):
             matches = sum(1 for term in cluster_terms if term in word_set or term in cleaned)
             if matches > 0:
                 weight = min(3.5, 1.8 + 0.5 * matches)

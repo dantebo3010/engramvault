@@ -376,6 +376,31 @@ def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRoute
         except LookupError as le:
             raise HTTPException(status_code=404, detail=str(le))
 
+    # --- Periodic Curation Review Queue (Issue #26) ---
+
+    @router.get("/api/curation/review-queue", dependencies=[Depends(require_mutation_auth)])
+    async def get_curation_review_queue_endpoint(
+        item_type: Optional[str] = None,
+        stale_days: int = 30,
+        confidence_threshold: float = 0.7,
+        limit: int = 50,
+        offset: int = 0,
+    ):
+        allowed_types = (None, "", "all", "conflict", "stale_decision", "low_confidence")
+        if item_type not in allowed_types:
+            raise HTTPException(
+                status_code=400,
+                detail="item_type non valido. Valori ammessi: conflict, stale_decision, low_confidence, all",
+            )
+        return await asyncio.to_thread(
+            db.get_curation_review_queue,
+            item_type=item_type,
+            stale_days=stale_days,
+            confidence_threshold=confidence_threshold,
+            limit=limit,
+            offset=offset,
+        )
+
     # --- Atomic Online Backup Endpoints (Issue #16) ---
 
     @router.post("/api/admin/backup", dependencies=[Depends(require_mutation_auth)])

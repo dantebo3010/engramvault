@@ -2,12 +2,12 @@ import json
 import logging
 import os
 import tempfile
-import urllib.error
-import urllib.request
-import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import httpx
+
 from engramvault.config import DEFAULT_DATA_DIR
 from engramvault.db.engine import Database
 from engramvault.ingest.pipeline import ingest_source
@@ -40,51 +40,22 @@ def post_multipart_file(
     timeout: int = 60,
     api_token: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Posts a file to an HTTP endpoint using standard multipart/form-data."""
-    boundary = f"----MemoriaBoundary{uuid.uuid4().hex}"
-    form_fields = form_fields or {}
-
-    body_parts: List[bytes] = []
-
-    # Add text form fields
-    for field_name, field_val in form_fields.items():
-        body_parts.append(f"--{boundary}\r\n".encode("utf-8"))
-        body_parts.append(
-            f'Content-Disposition: form-data; name="{field_name}"\r\n\r\n'.encode("utf-8")
-        )
-        body_parts.append(f"{field_val}\r\n".encode("utf-8"))
-
-    # Add file field
-    file_bytes = file_path.read_bytes()
-    body_parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    body_parts.append(
-        f'Content-Disposition: form-data; name="file"; filename="{file_path.name}"\r\n'.encode("utf-8")
-    )
-    body_parts.append(b"Content-Type: application/octet-stream\r\n\r\n")
-    body_parts.append(file_bytes)
-    body_parts.append(b"\r\n")
-    body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-
-    payload = b"".join(body_parts)
-
-    headers = {
-        "Content-Type": f"multipart/form-data; boundary={boundary}",
-        "Content-Length": str(len(payload)),
-    }
-    token = api_token or os.environ.get("MEMORIA_API_TOKEN")
+    """Posts a file to an HTTP endpoint using standard multipart/form-data via httpx."""
+    headers: Dict[str, str] = {}
+    token = api_token or os.environ.get("ENGRAMVAULT_API_TOKEN") or os.environ.get("MEMORIA_API_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    req = urllib.request.Request(
+    file_bytes = file_path.read_bytes()
+    resp = httpx.post(
         url,
-        data=payload,
+        data=form_fields or {},
+        files={"file": (file_path.name, file_bytes, "application/octet-stream")},
         headers=headers,
-        method="POST",
+        timeout=float(timeout),
     )
-
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        raw = response.read().decode("utf-8")
-        return json.loads(raw)
+    resp.raise_for_status()
+    return resp.json()
 
 
 class ClaudeCodeSyncer:

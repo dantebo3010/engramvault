@@ -10,8 +10,9 @@ Supports:
 import json
 import os
 import sys
-import urllib.request
 from typing import Any, Dict, Optional
+
+import httpx
 
 from engramvault.config import DEFAULT_DB_PATH
 from engramvault.db.engine import Database
@@ -85,15 +86,15 @@ def _forward_to_remote_mcp(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    req = urllib.request.Request(
+    resp = httpx.post(
         f"{remote_url}/mcp",
-        data=json.dumps(payload).encode("utf-8"),
+        json=payload,
         headers=headers,
-        method="POST",
+        timeout=25.0,
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        raw = resp.read().decode("utf-8").strip()
-        return json.loads(raw) if raw else None
+    resp.raise_for_status()
+    raw = resp.text.strip()
+    return json.loads(raw) if raw else None
 
 
 def run_stdio_server():

@@ -211,7 +211,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         )
 
     @app.get("/", response_class=HTMLResponse)
-    async def index(request: Request, lang: Optional[str] = None):
+    def index(request: Request, lang: Optional[str] = None):
         if not verify_web_session(request, db):
             return templates.TemplateResponse(
                 request=request,
@@ -261,7 +261,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return resp
 
     @app.get("/api/i18n")
-    async def get_i18n_data(lang: Optional[str] = None):
+    def get_i18n_data(lang: Optional[str] = None):
         active_lang = (lang or db.get_setting("ui_language") or DEFAULT_LANG or "en").lower()[:2]
         return {
             "default_lang": active_lang,
@@ -270,7 +270,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         }
 
     @app.post("/api/i18n/lang", dependencies=[Depends(require_mutation_auth)])
-    async def set_default_language(payload: Dict[str, str]):
+    def set_default_language(payload: Dict[str, str]):
         new_lang = (payload.get("lang") or "en").lower()[:2]
         db.set_setting("ui_language", new_lang)
         return {"status": "success", "lang": new_lang, "bundle": get_locale_bundle(new_lang)}
@@ -287,11 +287,11 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return res
 
     @app.get("/api/jev/status")
-    async def get_jev_status():
+    def get_jev_status():
         return planner.jev.get_status()
 
     @app.post("/api/jev/config", dependencies=[Depends(require_mutation_auth)])
-    async def update_jev_config(payload: Dict[str, Any]):
+    def update_jev_config(payload: Dict[str, Any]):
         enabled = bool(payload.get("enabled", False))
         model = payload.get("model")
         base_url = payload.get("base_url")
@@ -322,7 +322,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         }
 
     @app.get("/api/stats")
-    async def get_stats():
+    def get_stats():
         s = db.get_stats()
         s["app_version"] = APP_VERSION
         s["ui_version"] = UI_VERSION
@@ -336,7 +336,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return await asyncio.to_thread(planner.route_query, payload.query, mode=payload.mode, lang=payload.lang)
 
     @app.get("/api/conversations")
-    async def list_conversations(
+    def list_conversations(
         provider: Optional[str] = None,
         q: Optional[str] = None,
         query: Optional[str] = None,
@@ -347,14 +347,14 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return db.list_conversations(limit=limit, offset=offset, provider=provider, query=search_q)
 
     @app.get("/api/conversations/{conv_id}")
-    async def get_conversation(conv_id: str):
+    def get_conversation(conv_id: str):
         c = db.get_conversation(conv_id)
         if not c:
             raise HTTPException(status_code=404, detail="Conversazione non trovata")
         return c
 
     @app.delete("/api/conversations/{conv_id}", dependencies=[Depends(require_mutation_auth)])
-    async def delete_conversation(conv_id: str):
+    def delete_conversation(conv_id: str):
         ok = db.delete_conversation(conv_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Conversazione non trovata")
@@ -373,11 +373,11 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
     # --- Settings Endpoints (Issue #7) ---
 
     @app.get("/api/settings")
-    async def get_settings():
+    def get_settings():
         return settings_mgr.get_full_settings()
 
     @app.post("/api/settings", dependencies=[Depends(require_mutation_auth)])
-    async def save_settings(payload: UpdateSettingsRequest):
+    def save_settings(payload: UpdateSettingsRequest):
         res = settings_mgr.update_settings(
             active_provider=payload.active_provider,
             active_model=payload.active_model,
@@ -388,12 +388,12 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
         return {"status": "success", "settings": res}
 
     @app.get("/api/settings/models")
-    async def get_provider_models(provider: str):
+    def get_provider_models(provider: str):
         models = settings_mgr.get_models_for_provider(provider)
         return {"provider": provider, "models": models}
 
     @app.post("/api/settings/models", dependencies=[Depends(require_mutation_auth)])
-    async def add_custom_model(payload: AddModelRequest):
+    def add_custom_model(payload: AddModelRequest):
         models = settings_mgr.add_model_to_provider(payload.provider, payload.model_name)
         return {"status": "success", "provider": payload.provider, "models": models}
 

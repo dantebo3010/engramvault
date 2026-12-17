@@ -1,10 +1,10 @@
 import json
 import time
-import urllib.error
-import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+import httpx
 
 
 @dataclass
@@ -73,35 +73,30 @@ class BaseLLMProvider(ABC):
         Sends HTTP POST request with defensive retry on transient 429/5xx errors.
         """
         self.last_error = None
-        data_bytes = json.dumps(payload).encode("utf-8")
         req_headers = {"Content-Type": "application/json", **headers}
 
         for attempt in range(max_retries + 1):
             try:
-                req = urllib.request.Request(
+                response = httpx.post(
                     url,
-                    data=data_bytes,
+                    json=payload,
                     headers=req_headers,
-                    method="POST",
+                    timeout=timeout,
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as response:
-                    if 200 <= response.status < 300:
-                        raw_body = response.read().decode("utf-8")
-                        return json.loads(raw_body)
-            except urllib.error.HTTPError as e:
+                if 200 <= response.status_code < 300:
+                    return response.json()
                 err_body = ""
                 try:
-                    raw_err = e.read().decode("utf-8")
-                    err_json = json.loads(raw_err)
-                    if "error" in err_json:
+                    err_json = response.json()
+                    if isinstance(err_json, dict) and "error" in err_json:
                         err_obj = err_json["error"]
                         err_body = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
                     else:
-                        err_body = raw_err
+                        err_body = response.text
                 except Exception:
-                    pass
-                self.last_error = f"HTTP {e.code}: {err_body or e.reason}"
-                if e.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                    err_body = response.text
+                self.last_error = f"HTTP {response.status_code}: {err_body or response.reason_phrase}"
+                if response.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
                     sleep_time = (2 ** attempt) * 0.5
                     time.sleep(sleep_time)
                     continue
