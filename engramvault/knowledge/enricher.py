@@ -251,6 +251,251 @@ class KnowledgeEnricher:
         )
         return parse_llm_json(res)
 
+    def _ingest_llm_entities(self, parsed: Dict[str, Any]) -> Dict[str, str]:
+        extracted_entity_cats: Dict[str, str] = {}
+        for ent in parsed.get("entities", []):
+            name = _clean_str(ent.get("name") if isinstance(ent, dict) else "")
+            raw_cat = _clean_str(ent.get("category") if isinstance(ent, dict) else "")
+            cat = raw_cat or guess_category(name, db=self.db)
+            if name:
+                self.db.upsert_entity(name, cat)
+                extracted_entity_cats[name.strip().lower()] = cat
+        return extracted_entity_cats
+
+    def _ingest_llm_facts(
+        self,
+        parsed: Dict[str, Any],
+        entity_cats: Dict[str, str],
+        conv_record: Dict[str, Any],
+        conv_id: str,
+        model_name: str,
+    ) -> int:
+        count = 0
+        ts = conv_record.get("created_at")
+        messages = conv_record.get("messages") or []
+        first_msg_id = messages[0]["id"] if messages else None
+
+        for f in parsed.get("facts", []):
+            if not isinstance(f, dict):
+                continue
+            subj = _clean_str(f.get("subject"))
+            if not subj:
+                continue
+            pred = _clean_str(f.get("predicate"), "owned_by_user")
+            obj = _clean_str(f.get("object"), "true")
+            cat = entity_cats.get(subj.strip().lower()) or guess_category(subj, db=self.db)
+            ent_id = self.db.upsert_entity(subj, cat)
+
+            conflict = detect_contradiction(
+                self.db, subj, pred, str(obj), statement_type="FACT", entity_category=cat
+            )
+            conflict_json = json.dumps(conflict, ensure_ascii=False) if conflict.get("has_conflict") else None
+            supersedes_id = conflict.get("conflicting_id") if conflict.get("conflict_type") == "SUPERSEDES" else None
+            if supersedes_id:
+                self.db.invalidate_statement(supersedes_id, valid_until=ts or utc_now_iso())
+
+            src_msg_id = resolve_source_message_id(
+                messages, subj, str(obj), _clean_str(f.get("notes")), role_hint="user"
+            ) or first_msg_id
+            stmt = StatementRecord(
+                id=str(uuid.uuid4()),
+                entity_id=ent_id,
+                statement_type="FACT",
+                subject=subj,
+                predicate=pred,
+                object=str(obj),
+                author="user",
+                confidence=1.0,
+                source_message_id=src_msg_id,
+                source_conversation_id=conv_id,
+                valid_from=ts,
+                is_current=1,
+                supersedes_id=supersedes_id,
+                notes=_clean_str(f.get("notes")) or f"Estratto da {model_name}",
+                conflict_json=conflict_json,
+            )
+            self.db.insert_statement(stmt)
+            self.status["new_facts"] += 1
+            count += 1
+        return count
+
+    def _ingest_llm_claims(
+        self,
+        parsed: Dict[str, Any],
+        entity_cats: Dict[str, str],
+        conv_record: Dict[str, Any],
+        conv_id: str,
+        model_name: str,
+    ) -> int:
+        count = 0
+        ts = conv_record.get("created_at")
+        messages = conv_record.get("messages") or []
+        first_msg_id = messages[0]["id"] if messages else None
+
+        for c in parsed.get("claims", []):
+            if not isinstance(c, dict):
+                continue
+            subj = _clean_str(c.get("subject"))
+            obj = _clean_str(c.get("object"))
+            if not subj or not obj:
+                continue
+            pred = _clean_str(c.get("predicate"), "technical_claim")
+            cat = entity_cats.get(subj.strip().lower()) or guess_category(subj, db=self.db)
+            ent_id = self.db.upsert_entity(subj, cat)
+
+            conflict = detect_contradiction(
+                self.db, subj, pred, str(obj), statement_type="CLAIM", entity_category=cat
+            )
+            conflict_json = json.dumps(conflict, ensure_ascii=False) if conflict.get("has_conflict") else None
+            src_msg_id = resolve_source_message_id(
+                messages, subj, str(obj), role_hint="assistant"
+            ) or first_msg_id
+
+            stmt = StatementRecord(
+                id=str(uuid.uuid4()),
+                entity_id=ent_id,
+                statement_type="CLAIM",
+                subject=subj,
+                predicate=pred,
+                object=str(obj),
+                author="assistant",
+                confidence=0.85,
+                source_message_id=src_msg_id,
+                source_conversation_id=conv_id,
+                valid_from=ts,
+                is_current=1,
+                notes=f"Claim tecnico estratto da {model_name}",
+                conflict_json=conflict_json,
+            )
+            self.db.insert_statement(stmt)
+            count += 1
+        return count
+
+    def _ingest_llm_decisions(
+        self,
+        parsed: Dict[str, Any],
+        conv_record: Dict[str, Any],
+        conv_id: str,
+    ) -> int:
+        count = 0
+        ts = conv_record.get("created_at")
+        messages = conv_record.get("messages") or []
+        first_msg_id = messages[0]["id"] if messages else None
+
+        for d in parsed.get("decisions", []):
+            if not isinstance(d, dict):
+                continue
+            dec_text = _clean_str(d.get("decision"))
+            if not dec_text:
+                continue
+            topic = _clean_str(d.get("topic"), "Decisione Personale")
+            status_val = _clean_str(d.get("status"), "ADOPTED").upper()
+            if status_val not in ("EVALUATING", "ADOPTED", "ABANDONED", "SUPERSEDED"):
+                status_val = "ADOPTED"
+
+            src_msg_id = resolve_source_message_id(
+                messages, dec_text, topic, role_hint="user"
+            ) or first_msg_id
+            dec = DecisionRecord(
+                id=str(uuid.uuid4()),
+                topic=topic,
+                decision_text=dec_text,
+                status=status_val,
+                decided_at=ts or "N/D",
+                source_message_id=src_msg_id,
+                source_conversation_id=conv_id,
+            )
+            self.db.insert_decision(dec)
+            self.status["new_decisions"] += 1
+            count += 1
+        return count
+
+    def _ingest_llm_relations(
+        self,
+        parsed: Dict[str, Any],
+        entity_cats: Dict[str, str],
+        conv_record: Dict[str, Any],
+    ) -> int:
+        from engramvault.db.models import RelationRecord
+
+        count = 0
+        messages = conv_record.get("messages") or []
+        first_msg_id = messages[0]["id"] if messages else None
+
+        for r in parsed.get("relations", []):
+            if not isinstance(r, dict):
+                continue
+            f_ent = _clean_str(r.get("from_entity"))
+            t_ent = _clean_str(r.get("to_entity"))
+            if not f_ent or not t_ent or f_ent.lower() == t_ent.lower():
+                continue
+            rel_type = _clean_str(r.get("relation") or r.get("relation_type"), "relates_to")
+            f_cat = entity_cats.get(f_ent.lower()) or guess_category(f_ent, db=self.db)
+            t_cat = entity_cats.get(t_ent.lower()) or guess_category(t_ent, db=self.db)
+            f_id = self.db.upsert_entity(f_ent, f_cat)
+            t_id = self.db.upsert_entity(t_ent, t_cat)
+            src_msg_id = resolve_source_message_id(messages, f_ent, t_ent) or first_msg_id
+            rel_rec = RelationRecord(
+                id=str(uuid.uuid4()),
+                from_entity_id=f_id,
+                to_entity_id=t_id,
+                relation_type=rel_type,
+                source_message_id=src_msg_id,
+            )
+            self.db.insert_relation(rel_rec)
+            self.status["new_relations"] = self.status.get("new_relations", 0) + 1
+            count += 1
+        return count
+
+    def _ingest_heuristic_fallback(self, conv_record: Dict[str, Any], conv_id: str) -> int:
+        from engramvault.adapters.base import NormalizedConversation, NormalizedMessage
+
+        norm_msgs = [
+            NormalizedMessage(role=m["role"], text=m["content"], ts=m["ts"])
+            for m in conv_record["messages"]
+        ]
+        norm_conv = NormalizedConversation(
+            assistant=conv_record["provider"],
+            title=conv_record["title"],
+            date=conv_record["created_at"],
+            external_ref=conv_record["external_ref"],
+            messages=norm_msgs,
+        )
+        self.extractor.extract_from_conversation(norm_conv, conv_id, conv_record["messages"])
+        return 1
+
+    def _enrich_single_conversation(self, conv_id: str, title: str, model_name: str) -> None:
+        conv_record = self.db.get_conversation(conv_id)
+        if not conv_record or not conv_record.get("messages"):
+            self.db.mark_conversation_enriched(conv_id, model_name, 0)
+            self.status["processed"] += 1
+            return
+
+        parsed = None
+        if self.llm.is_configured():
+            try:
+                parsed = self.extract_with_llm(conv_record)
+            except Exception as parse_exc:
+                logger.warning(
+                    "Errore durante estrazione LLM per conversazione '%s' (%s): %s",
+                    title, conv_id, parse_exc,
+                )
+                parsed = None
+
+        if parsed and isinstance(parsed, dict):
+            entity_cats = self._ingest_llm_entities(parsed)
+            extracted_count = (
+                self._ingest_llm_facts(parsed, entity_cats, conv_record, conv_id, model_name)
+                + self._ingest_llm_claims(parsed, entity_cats, conv_record, conv_id, model_name)
+                + self._ingest_llm_decisions(parsed, conv_record, conv_id)
+                + self._ingest_llm_relations(parsed, entity_cats, conv_record)
+            )
+        else:
+            extracted_count = self._ingest_heuristic_fallback(conv_record, conv_id)
+
+        self.db.mark_conversation_enriched(conv_id, model_name, extracted_count)
+        self.status["processed"] += 1
+
     def run_batch(
         self,
         limit: Optional[int] = None,
@@ -298,199 +543,12 @@ class KnowledgeEnricher:
                 self.status["current_conversation"] = title
 
                 try:
-                    conv_record = self.db.get_conversation(conv_id)
-                    if not conv_record or not conv_record.get("messages"):
-                        self.db.mark_conversation_enriched(conv_id, model_name, 0)
-                        self.status["processed"] += 1
-                        continue
-
-                    extracted_count = 0
-                    parsed = None
-                    if self.llm.is_configured():
-                        try:
-                            parsed = self.extract_with_llm(conv_record)
-                        except Exception as parse_exc:
-                            logger.warning(
-                                "Errore durante estrazione LLM per conversazione '%s' (%s): %s",
-                                title, conv_id, parse_exc
-                            )
-                            parsed = None
-
-                    if parsed and isinstance(parsed, dict):
-                        # Ingest LLM structured data
-                        ts = conv_record.get("created_at")
-                        first_msg_id = conv_record["messages"][0]["id"] if conv_record["messages"] else None
-
-                        # 1. Entities
-                        extracted_entity_cats = {}
-                        for ent in parsed.get("entities", []):
-                            name = _clean_str(ent.get("name") if isinstance(ent, dict) else "")
-                            raw_cat = _clean_str(ent.get("category") if isinstance(ent, dict) else "")
-                            cat = raw_cat or guess_category(name, db=self.db)
-                            if name:
-                                self.db.upsert_entity(name, cat)
-                                extracted_entity_cats[name.strip().lower()] = cat
-
-                        # 2. Facts
-                        for f in parsed.get("facts", []):
-                            if not isinstance(f, dict):
-                                continue
-                            subj = _clean_str(f.get("subject"))
-                            pred = _clean_str(f.get("predicate"), "owned_by_user")
-                            obj = _clean_str(f.get("object"), "true")
-                            if subj:
-                                norm_subj = subj.strip().lower()
-                                cat = extracted_entity_cats.get(norm_subj) or guess_category(subj, db=self.db)
-                                ent_id = self.db.upsert_entity(subj, cat)
-
-                                conflict = detect_contradiction(
-                                    self.db, subj, pred, str(obj), statement_type="FACT", entity_category=cat
-                                )
-                                conflict_json = json.dumps(conflict, ensure_ascii=False) if conflict.get("has_conflict") else None
-                                supersedes_id = conflict.get("conflicting_id") if conflict.get("conflict_type") == "SUPERSEDES" else None
-                                if supersedes_id:
-                                    self.db.invalidate_statement(supersedes_id, valid_until=ts or utc_now_iso())
-
-                                src_msg_id = resolve_source_message_id(
-                                    conv_record["messages"], subj, str(obj), _clean_str(f.get("notes")), role_hint="user"
-                                ) or first_msg_id
-                                stmt = StatementRecord(
-                                    id=str(uuid.uuid4()),
-                                    entity_id=ent_id,
-                                    statement_type="FACT",
-                                    subject=subj,
-                                    predicate=pred,
-                                    object=str(obj),
-                                    author="user",
-                                    confidence=1.0,
-                                    source_message_id=src_msg_id,
-                                    source_conversation_id=conv_id,
-                                    valid_from=ts,
-                                    is_current=1,
-                                    supersedes_id=supersedes_id,
-                                    notes=_clean_str(f.get("notes")) or f"Estratto da {model_name}",
-                                    conflict_json=conflict_json,
-                                )
-                                self.db.insert_statement(stmt)
-                                self.status["new_facts"] += 1
-                                extracted_count += 1
-
-                        # 3. Claims
-                        for c in parsed.get("claims", []):
-                            if not isinstance(c, dict):
-                                continue
-                            subj = _clean_str(c.get("subject"))
-                            pred = _clean_str(c.get("predicate"), "technical_claim")
-                            obj = _clean_str(c.get("object"))
-                            if subj and obj:
-                                norm_subj = subj.strip().lower()
-                                cat = extracted_entity_cats.get(norm_subj) or guess_category(subj, db=self.db)
-                                ent_id = self.db.upsert_entity(subj, cat)
-
-                                conflict = detect_contradiction(
-                                    self.db, subj, pred, str(obj), statement_type="CLAIM", entity_category=cat
-                                )
-                                conflict_json = json.dumps(conflict, ensure_ascii=False) if conflict.get("has_conflict") else None
-
-                                src_msg_id = resolve_source_message_id(
-                                    conv_record["messages"], subj, str(obj), role_hint="assistant"
-                                ) or first_msg_id
-                                stmt = StatementRecord(
-                                    id=str(uuid.uuid4()),
-                                    entity_id=ent_id,
-                                    statement_type="CLAIM",
-                                    subject=subj,
-                                    predicate=pred,
-                                    object=str(obj),
-                                    author="assistant",
-                                    confidence=0.85,
-                                    source_message_id=src_msg_id,
-                                    source_conversation_id=conv_id,
-                                    valid_from=ts,
-                                    is_current=1,
-                                    notes=f"Claim tecnico estratto da {model_name}",
-                                    conflict_json=conflict_json,
-                                )
-                                self.db.insert_statement(stmt)
-                                extracted_count += 1
-
-                        # 4. Decisions
-                        for d in parsed.get("decisions", []):
-                            if not isinstance(d, dict):
-                                continue
-                            topic = _clean_str(d.get("topic"), "Decisione Personale")
-                            dec_text = _clean_str(d.get("decision"))
-                            status_val = _clean_str(d.get("status"), "ADOPTED").upper()
-                            if status_val not in ("EVALUATING", "ADOPTED", "ABANDONED", "SUPERSEDED"):
-                                status_val = "ADOPTED"
-                            if dec_text:
-                                src_msg_id = resolve_source_message_id(
-                                    conv_record["messages"], dec_text, topic, role_hint="user"
-                                ) or first_msg_id
-                                dec = DecisionRecord(
-                                    id=str(uuid.uuid4()),
-                                    topic=topic,
-                                    decision_text=dec_text,
-                                    status=status_val,
-                                    decided_at=ts or "N/D",
-                                    source_message_id=src_msg_id,
-                                    source_conversation_id=conv_id,
-                                )
-                                self.db.insert_decision(dec)
-                                self.status["new_decisions"] += 1
-                                extracted_count += 1
-
-                        # 5. Relations
-                        for r in parsed.get("relations", []):
-                            if not isinstance(r, dict):
-                                continue
-                            f_ent = _clean_str(r.get("from_entity"))
-                            t_ent = _clean_str(r.get("to_entity"))
-                            rel_type = _clean_str(r.get("relation") or r.get("relation_type"), "relates_to")
-                            if f_ent and t_ent and f_ent.lower() != t_ent.lower():
-                                f_cat = extracted_entity_cats.get(f_ent.lower()) or guess_category(f_ent, db=self.db)
-                                t_cat = extracted_entity_cats.get(t_ent.lower()) or guess_category(t_ent, db=self.db)
-                                f_id = self.db.upsert_entity(f_ent, f_cat)
-                                t_id = self.db.upsert_entity(t_ent, t_cat)
-                                from engramvault.db.models import RelationRecord
-                                src_msg_id = resolve_source_message_id(
-                                    conv_record["messages"], f_ent, t_ent
-                                ) or first_msg_id
-                                rel_rec = RelationRecord(
-                                    id=str(uuid.uuid4()),
-                                    from_entity_id=f_id,
-                                    to_entity_id=t_id,
-                                    relation_type=rel_type,
-                                    source_message_id=src_msg_id,
-                                )
-                                self.db.insert_relation(rel_rec)
-                                self.status["new_relations"] = self.status.get("new_relations", 0) + 1
-                                extracted_count += 1
-                    else:
-                        # Fallback to deterministic heuristic extractor
-                        from engramvault.adapters.base import NormalizedConversation, NormalizedMessage
-                        norm_msgs = [
-                            NormalizedMessage(role=m["role"], text=m["content"], ts=m["ts"])
-                            for m in conv_record["messages"]
-                        ]
-                        norm_conv = NormalizedConversation(
-                            assistant=conv_record["provider"],
-                            title=conv_record["title"],
-                            date=conv_record["created_at"],
-                            external_ref=conv_record["external_ref"],
-                            messages=norm_msgs,
-                        )
-                        self.extractor.extract_from_conversation(norm_conv, conv_id, conv_record["messages"])
-                        extracted_count = 1
-
-                    self.db.mark_conversation_enriched(conv_id, model_name, extracted_count)
-                    self.status["processed"] += 1
+                    self._enrich_single_conversation(conv_id, title, model_name)
                 except Exception as conv_exc:
                     logger.error(
                         "Errore durante l'elaborazione della conversazione '%s' (%s): %s",
-                        title, conv_id, conv_exc, exc_info=True
+                        title, conv_id, conv_exc, exc_info=True,
                     )
-                    # Mark enriched with 0 extracted so the batch doesn't get stuck indefinitely
                     try:
                         self.db.mark_conversation_enriched(conv_id, model_name, 0)
                         self.status["processed"] += 1
