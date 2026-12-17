@@ -77,7 +77,7 @@ class AgentRelationRequest(BaseModel):
     to_entity: str = Field(..., max_length=512)
 
 
-def build_agent_router(db: Database, planner: QueryPlanner) -> APIRouter:
+def build_agent_router(db: Database, planner: QueryPlanner) -> APIRouter:  # noqa: C901 (FastAPI router factory)
     router = APIRouter()
 
     def require_agent_auth(request: Request) -> None:

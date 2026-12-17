@@ -185,115 +185,129 @@ class HybridSearcher:
                 logger.debug("FTS5 search warning for query '%s': %s", fts_query, exc)
                 return []
 
+    def _resolve_eligible_indices(
+        self,
+        provider: Optional[str],
+        candidate_ids: Optional[set[str]],
+    ) -> tuple[bool, Optional[Any]]:
+        """Returns (has_matches, eligible_index_array_or_None_for_all)."""
+        eligible = None
+        if provider:
+            prov_idx = self._cached_provider_indices.get(provider)
+            if prov_idx is None or len(prov_idx) == 0:
+                return False, None
+            eligible = prov_idx
+
+        if candidate_ids is not None:
+            cand_idx_list = [
+                self._cached_chunk_id_to_idx[cid]
+                for cid in candidate_ids
+                if cid in self._cached_chunk_id_to_idx
+            ]
+            if not cand_idx_list:
+                return False, None
+            cand_arr = np.array(cand_idx_list, dtype=np.int64)
+            eligible = np.intersect1d(eligible, cand_arr) if eligible is not None else cand_arr
+            if len(eligible) == 0:
+                return False, None
+
+        return True, eligible
+
+    def _select_top_scored_ids(
+        self,
+        scores: Any,
+        limit: int,
+        eligible_indices: Optional[Any],
+    ) -> tuple[List[str], Dict[str, float]]:
+        n_scores = len(scores)
+        if n_scores == 0:
+            return [], {}
+        top_k = min(limit, n_scores)
+        if top_k < n_scores:
+            top_pos = np.argpartition(scores, -top_k)[-top_k:]
+            sorted_pos = top_pos[np.argsort(-scores[top_pos])]
+        else:
+            sorted_pos = np.argsort(-scores)
+
+        selected_ids: List[str] = []
+        scores_map: Dict[str, float] = {}
+        for pos in sorted_pos:
+            sim = float(scores[pos])
+            if sim > 0.05:
+                global_idx = int(eligible_indices[pos]) if eligible_indices is not None else int(pos)
+                cid = self._cached_chunk_ids[global_idx]
+                selected_ids.append(cid)
+                scores_map[cid] = sim
+        return selected_ids, scores_map
+
+    def _fetch_vector_chunk_details(
+        self,
+        selected_ids: List[str],
+        scores_map: Dict[str, float],
+        provider: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        placeholders = ",".join("?" for _ in selected_ids)
+        sql = f"""
+            SELECT c.id, c.chunk_text, c.message_id, c.conversation_id,
+                   conv.title AS conv_title, conv.provider, conv.created_at,
+                   m.role AS message_role, m.ts AS message_ts
+            FROM chunks c
+            JOIN conversations conv ON c.conversation_id = conv.id
+            JOIN messages m ON c.message_id = m.id
+            WHERE c.id IN ({placeholders})
+        """
+        params: List[Any] = list(selected_ids)
+        if provider:
+            sql += " AND conv.provider = ?"
+            params.append(provider)
+
+        with self.db.get_connection() as conn:
+            results = []
+            for row in conn.execute(sql, params):
+                d = dict(row)
+                d["vector_similarity"] = scores_map.get(d["id"], 0.0)
+                results.append(d)
+        results.sort(key=lambda x: x["vector_similarity"], reverse=True)
+        for r_idx, item in enumerate(results):
+            item["vector_rank"] = r_idx + 1
+        return results
+
+    def _search_vector_numpy(
+        self,
+        q_vec: List[float],
+        limit: int,
+        candidate_ids: Optional[set[str]],
+        provider: Optional[str],
+    ) -> Optional[List[Dict[str, Any]]]:
+        self._ensure_vector_cache()
+        if self._cached_matrix is None or not self._cached_chunk_ids:
+            return None
+
+        has_matches, eligible_indices = self._resolve_eligible_indices(provider, candidate_ids)
+        if not has_matches:
+            return []
+
+        q_arr = np.array(q_vec, dtype=np.float32)
+        matrix = self._cached_matrix[eligible_indices] if eligible_indices is not None else self._cached_matrix
+        scores = matrix.dot(q_arr)
+        selected_ids, scores_map = self._select_top_scored_ids(scores, limit, eligible_indices)
+        if not selected_ids:
+            return []
+        return self._fetch_vector_chunk_details(selected_ids, scores_map, provider)
+
     def search_vector(
         self,
         query: str,
         limit: int = 50,
         candidate_ids: Optional[set[str]] = None,
-        provider: Optional[str] = None
+        provider: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         q_vec = self.embedder.embed_text(query)
 
         if HAS_NUMPY:
-            self._ensure_vector_cache()
-            if self._cached_matrix is not None and self._cached_chunk_ids:
-                q_arr = np.array(q_vec, dtype=np.float32)
-
-                # Pre-filter indices by provider and/or candidate_ids BEFORE top-k selection
-                eligible_indices = None
-                if provider:
-                    prov_idx = self._cached_provider_indices.get(provider)
-                    if prov_idx is None or len(prov_idx) == 0:
-                        return []
-                    eligible_indices = prov_idx
-
-                if candidate_ids is not None:
-                    cand_idx_list = [
-                        self._cached_chunk_id_to_idx[cid]
-                        for cid in candidate_ids
-                        if cid in self._cached_chunk_id_to_idx
-                    ]
-                    if not cand_idx_list:
-                        return []
-                    cand_arr = np.array(cand_idx_list, dtype=np.int64)
-                    if eligible_indices is not None:
-                        eligible_indices = np.intersect1d(eligible_indices, cand_arr)
-                        if len(eligible_indices) == 0:
-                            return []
-                    else:
-                        eligible_indices = cand_arr
-
-                if eligible_indices is not None:
-                    sub_scores = self._cached_matrix[eligible_indices].dot(q_arr)
-                    n_scores = len(sub_scores)
-                    if n_scores == 0:
-                        return []
-                    top_k = min(limit, n_scores)
-                    if top_k < n_scores:
-                        top_local = np.argpartition(sub_scores, -top_k)[-top_k:]
-                        sorted_local = top_local[np.argsort(-sub_scores[top_local])]
-                    else:
-                        sorted_local = np.argsort(-sub_scores)
-
-                    selected_ids = []
-                    scores_map = {}
-                    for local_idx in sorted_local:
-                        sim = float(sub_scores[local_idx])
-                        if sim > 0.05:
-                            cid = self._cached_chunk_ids[int(eligible_indices[local_idx])]
-                            selected_ids.append(cid)
-                            scores_map[cid] = sim
-                else:
-                    scores = self._cached_matrix.dot(q_arr)
-                    n_scores = len(scores)
-                    if n_scores == 0:
-                        return []
-                    top_k = min(limit, n_scores)
-                    if top_k < n_scores:
-                        top_indices = np.argpartition(scores, -top_k)[-top_k:]
-                        sorted_indices = top_indices[np.argsort(-scores[top_indices])]
-                    else:
-                        sorted_indices = np.argsort(-scores)
-
-                    selected_ids = []
-                    scores_map = {}
-                    for idx in sorted_indices:
-                        sim = float(scores[idx])
-                        if sim > 0.05:
-                            cid = self._cached_chunk_ids[int(idx)]
-                            selected_ids.append(cid)
-                            scores_map[cid] = sim
-
-                if not selected_ids:
-                    return []
-
-                # Fetch details for selected top chunks
-                placeholders = ",".join("?" for _ in selected_ids)
-                sql = f"""
-                    SELECT c.id, c.chunk_text, c.message_id, c.conversation_id,
-                           conv.title AS conv_title, conv.provider, conv.created_at,
-                           m.role AS message_role, m.ts AS message_ts
-                    FROM chunks c
-                    JOIN conversations conv ON c.conversation_id = conv.id
-                    JOIN messages m ON c.message_id = m.id
-                    WHERE c.id IN ({placeholders})
-                """
-                params = list(selected_ids)
-                if provider:
-                    sql += " AND conv.provider = ?"
-                    params.append(provider)
-
-                with self.db.get_connection() as conn:
-                    cur = conn.execute(sql, params)
-                    results = []
-                    for row in cur:
-                        d = dict(row)
-                        d["vector_similarity"] = scores_map.get(d["id"], 0.0)
-                        results.append(d)
-                    results.sort(key=lambda x: x["vector_similarity"], reverse=True)
-                    for r_idx, item in enumerate(results):
-                        item["vector_rank"] = r_idx + 1
-                    return results
+            numpy_res = self._search_vector_numpy(q_vec, limit, candidate_ids, provider)
+            if numpy_res is not None:
+                return numpy_res
 
         # Pure python fallback
         sql = """
@@ -304,7 +318,7 @@ class HybridSearcher:
             JOIN conversations conv ON c.conversation_id = conv.id
             JOIN messages m ON c.message_id = m.id
         """
-        params = []
+        params: List[Any] = []
         if provider:
             sql += " WHERE conv.provider = ?"
             params.append(provider)

@@ -31,9 +31,10 @@ jobs:
         pip install -e .
         pip install pytest ruff
 
-    - name: Lint (Ruff critical checks)
+    - name: Lint (Ruff critical + McCabe complexity gate)
       run: |
         ruff check engramvault/ tests/ --select E9,F63,F7,F82
+        ruff check engramvault/ --select C901 --config "lint.mccabe.max-complexity=29"
 
     - name: Run Test Suite
       run: |

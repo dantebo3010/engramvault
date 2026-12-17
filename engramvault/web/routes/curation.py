@@ -87,7 +87,7 @@ class MergeEntitiesRequest(BaseModel):
     target_id: str = Field(..., min_length=1, max_length=256)
 
 
-def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRouter:
+def build_curation_router(db: Database, enricher: KnowledgeEnricher) -> APIRouter:  # noqa: C901 (FastAPI router factory)
     router = APIRouter()
 
     @router.get("/api/entities")

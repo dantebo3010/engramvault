@@ -20,80 +20,84 @@ def _is_antigravity_jsonl(file_content_prefix: str) -> bool:
     )
 
 
+def _detect_jsonl_provider(path: Path) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            if _is_antigravity_jsonl(f.read(4096)):
+                return "antigravity"
+    except Exception:
+        pass
+    return "claude_code"
+
+
+def _detect_directory_provider(path: Path) -> str:
+    if (path / "conversation_summaries.db").exists() or (path / "brain").is_dir():
+        return "antigravity"
+    jsonl_files = list(path.glob("**/*.jsonl"))
+    if jsonl_files:
+        return _detect_jsonl_provider(jsonl_files[0])
+    if list(path.glob("**/*.md")):
+        return "markdown"
+    return "unknown"
+
+
+def _detect_zip_provider(path: Path) -> str:
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            names = z.namelist()
+            if any("brain/" in n or "conversation_summaries.db" in n for n in names):
+                return "antigravity"
+            jsonl_entries = [n for n in names if n.endswith(".jsonl")]
+            if jsonl_entries:
+                with z.open(jsonl_entries[0]) as f:
+                    prefix = f.read(4096).decode("utf-8", errors="ignore")
+                    return "antigravity" if _is_antigravity_jsonl(prefix) else "claude_code"
+            conv_entries = [n for n in names if n.endswith("conversations.json")]
+            if conv_entries:
+                for n in conv_entries:
+                    with z.open(n) as f:
+                        prefix = f.read(4096).decode("utf-8", errors="ignore")
+                        if '"mapping"' in prefix:
+                            return "chatgpt"
+                        if '"chat_messages"' in prefix:
+                            return "claude"
+                return "chatgpt"
+    except Exception:
+        return "unknown"
+    return "unknown"
+
+
+def _detect_json_provider(path: Path) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            prefix = f.read(4096)
+    except Exception:
+        return "unknown"
+    if '"mapping"' in prefix:
+        return "chatgpt"
+    if '"chat_messages"' in prefix or ('"uuid"' in prefix and '"sender"' in prefix):
+        return "claude"
+    if '"assistant"' in prefix and '"external_ref"' in prefix:
+        return "normalized"
+    if "gemini" in path.name.lower() or "takeout" in path.name.lower():
+        return "gemini"
+    return "unknown"
+
+
 def detect_provider(path: Path) -> str:
     """Detects provider type from file or directory structure."""
     if path.is_dir():
-        if (path / "conversation_summaries.db").exists() or (path / "brain").is_dir():
-            return "antigravity"
-        jsonl_files = list(path.glob("**/*.jsonl"))
-        if jsonl_files:
-            try:
-                with open(jsonl_files[0], "r", encoding="utf-8") as f:
-                    sample = f.read(4096)
-                    if _is_antigravity_jsonl(sample):
-                        return "antigravity"
-            except Exception:
-                pass
-            return "claude_code"
-        if list(path.glob("**/*.md")):
-            return "markdown"
-        return "unknown"
+        return _detect_directory_provider(path)
 
     suffix = path.suffix.lower()
     if suffix in (".md", ".markdown"):
         return "markdown"
     if suffix == ".jsonl":
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                sample = f.read(4096)
-                if _is_antigravity_jsonl(sample):
-                    return "antigravity"
-        except Exception:
-            pass
-        return "claude_code"
-
+        return _detect_jsonl_provider(path)
     if suffix == ".zip":
-        try:
-            with zipfile.ZipFile(path, "r") as z:
-                names = z.namelist()
-                if any("brain/" in n or "conversation_summaries.db" in n for n in names):
-                    return "antigravity"
-                jsonl_entries = [n for n in names if n.endswith(".jsonl")]
-                if jsonl_entries:
-                    with z.open(jsonl_entries[0]) as f:
-                        prefix = f.read(4096).decode("utf-8", errors="ignore")
-                        if _is_antigravity_jsonl(prefix):
-                            return "antigravity"
-                    return "claude_code"
-                if any("conversations.json" in n for n in names):
-                    # Check snippet of conversations.json
-                    for n in names:
-                        if n.endswith("conversations.json"):
-                            with z.open(n) as f:
-                                prefix = f.read(4096).decode("utf-8", errors="ignore")
-                                if '"mapping"' in prefix:
-                                    return "chatgpt"
-                                if '"chat_messages"' in prefix:
-                                    return "claude"
-                    return "chatgpt"  # default for conversations.json
-        except Exception:
-            return "unknown"
-
+        return _detect_zip_provider(path)
     if suffix == ".json":
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                prefix = f.read(4096)
-                if '"mapping"' in prefix:
-                    return "chatgpt"
-                if '"chat_messages"' in prefix or ('"uuid"' in prefix and '"sender"' in prefix):
-                    return "claude"
-                if '"assistant"' in prefix and '"external_ref"' in prefix:
-                    return "normalized"
-                if "gemini" in path.name.lower() or "takeout" in path.name.lower():
-                    return "gemini"
-        except Exception:
-            return "unknown"
-
+        return _detect_json_provider(path)
     return "unknown"
 
 

@@ -62,44 +62,28 @@ class JevSystemOneEngine:
             "last_error": None,
         }
 
-    def get_config(self) -> Dict[str, Any]:
-        """Reads dynamic configuration from Database settings or environment fallbacks."""
-        enabled = self._explicit_enabled
-        if enabled is None:
-            if self.db:
-                raw_en = self.db.get_setting("jev_enabled", "")
-                if raw_en != "":
-                    enabled = raw_en.lower() in ("true", "1", "yes")
-            if enabled is None:
-                enabled = JEV_ENABLED
+    def _resolve_enabled(self) -> bool:
+        if self._explicit_enabled is not None:
+            return bool(self._explicit_enabled)
+        if self.db:
+            raw_en = self.db.get_setting("jev_enabled", "")
+            if raw_en != "":
+                return raw_en.lower() in ("true", "1", "yes")
+        return bool(JEV_ENABLED)
 
-        model = self._explicit_model or (self.db.get_setting("jev_model") if self.db else None) or JEV_MODEL
-        base_url = (
-            self._explicit_base_url
-            or (self.db.get_setting("jev_base_url") if self.db else None)
-            or JEV_BASE_URL
-        ).rstrip("/")
-
-        raw_thresh = self._explicit_threshold
-        if raw_thresh is None and self.db:
-            db_t = self.db.get_setting("jev_threshold")
-            if db_t:
+    def _resolve_float_setting(self, explicit_val: Optional[float], key: str, default: float) -> float:
+        if explicit_val is not None:
+            return float(explicit_val)
+        if self.db:
+            db_val = self.db.get_setting(key)
+            if db_val:
                 try:
-                    raw_thresh = float(db_t)
+                    return float(db_val)
                 except ValueError:
                     pass
-        threshold = raw_thresh if raw_thresh is not None else JEV_GATEKEEPER_THRESHOLD
+        return float(default)
 
-        raw_to = self._explicit_timeout
-        if raw_to is None and self.db:
-            db_to = self.db.get_setting("jev_timeout")
-            if db_to:
-                try:
-                    raw_to = float(db_to)
-                except ValueError:
-                    pass
-        timeout = float(raw_to) if raw_to is not None else JEV_TIMEOUT
-
+    def _resolve_api_key(self) -> str:
         api_key = self._explicit_api_key or (self.db.get_setting("jev_api_key") if self.db else "") or JEV_API_KEY
         if not api_key and self.db:
             try:
@@ -110,11 +94,23 @@ class JevSystemOneEngine:
                     api_key = or_cfg["api_key"]
             except Exception:
                 pass
-        if not api_key:
-            api_key = os.getenv("OPENROUTER_API_KEY", "")
+        return api_key or os.getenv("OPENROUTER_API_KEY", "")
+
+    def get_config(self) -> Dict[str, Any]:
+        """Reads dynamic configuration from Database settings or environment fallbacks."""
+        enabled = self._resolve_enabled()
+        model = self._explicit_model or (self.db.get_setting("jev_model") if self.db else None) or JEV_MODEL
+        base_url = (
+            self._explicit_base_url
+            or (self.db.get_setting("jev_base_url") if self.db else None)
+            or JEV_BASE_URL
+        ).rstrip("/")
+        threshold = self._resolve_float_setting(self._explicit_threshold, "jev_threshold", JEV_GATEKEEPER_THRESHOLD)
+        timeout = self._resolve_float_setting(self._explicit_timeout, "jev_timeout", JEV_TIMEOUT)
+        api_key = self._resolve_api_key()
 
         return {
-            "enabled": bool(enabled),
+            "enabled": enabled,
             "model": model,
             "base_url": base_url,
             "api_key_configured": bool(api_key and api_key != "dummy"),

@@ -281,6 +281,56 @@ class SettingsManager:
 
         return self.get_full_settings()
 
+    @staticmethod
+    def _fetch_gemini_models(api_key: str) -> List[str]:
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        resp = httpx.get(url, headers={"x-goog-api-key": api_key}, timeout=10.0)
+        resp.raise_for_status()
+        raw_models = resp.json().get("models", [])
+        skip_patterns = (
+            "-tuning", "-image", "-tts", "-transcribe",
+            "robotics", "computer-use", "customtools", "gemini-2.5-flash",
+        )
+        fetched: List[str] = []
+        for rm in raw_models:
+            name = rm.get("name", "").replace("models/", "")
+            methods = rm.get("supportedGenerationMethods", [])
+            if "generateContent" in methods and "gemini" in name.lower() and not any(p in name.lower() for p in skip_patterns):
+                fetched.append(name)
+        priority = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-pro-latest"]
+        fetched.sort(key=lambda x: priority.index(x) if x in priority else 99)
+        return fetched
+
+    @staticmethod
+    def _fetch_anthropic_models(base_url: str, api_key: str) -> List[str]:
+        headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        resp = httpx.get(f"{base_url}/models", headers=headers, timeout=10.0)
+        resp.raise_for_status()
+        return [m["id"] for m in resp.json().get("data", []) if m.get("id")]
+
+    @staticmethod
+    def _fetch_openai_compat_models(prov: str, base_url: str, api_key: str) -> List[str]:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        resp = httpx.get(f"{base_url}/models", headers=headers, timeout=10.0)
+        resp.raise_for_status()
+        ids = [m["id"] for m in resp.json().get("data", []) if m.get("id")]
+        if prov == "openai":
+            return [mid for mid in ids if mid.startswith(("gpt-4", "o1", "o3", "chatgpt"))]
+        return ids
+
+    @staticmethod
+    def _fetch_qwen_local_models(base_url: str, api_key: str) -> List[str]:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        try:
+            resp = httpx.get(f"{base_url}/models", headers=headers, timeout=6.0)
+            resp.raise_for_status()
+            return [m["id"] for m in resp.json().get("data", []) if m.get("id")]
+        except Exception:
+            root_url = base_url.replace("/v1", "")
+            resp2 = httpx.get(f"{root_url}/api/tags", timeout=6.0)
+            resp2.raise_for_status()
+            return [m["name"] for m in resp2.json().get("models", []) if m.get("name")]
+
     def fetch_live_models(self, provider: str) -> Dict[str, Any]:
         """Interrogates the provider API to refresh available models."""
         prov = provider.lower()
@@ -289,84 +339,26 @@ class SettingsManager:
 
         api_key = self.get_api_key(prov)
         base_url = self.get_base_url(prov).rstrip("/")
+        if prov != "qwen" and not api_key:
+            return {
+                "status": "error",
+                "message": f"API key mancante per {prov}",
+                "models": self.get_models_for_provider(prov),
+            }
 
-        fetched: List[str] = []
         try:
             if prov == "gemini":
-                if not api_key:
-                    return {"status": "error", "message": "API key mancante per Gemini", "models": self.get_models_for_provider(prov)}
-                url = "https://generativelanguage.googleapis.com/v1beta/models"
-                resp = httpx.get(url, headers={"x-goog-api-key": api_key}, timeout=10.0)
-                resp.raise_for_status()
-                data = resp.json()
-                raw_models = data.get("models", [])
-                skip_patterns = (
-                    "-tuning", "-image", "-tts", "-transcribe",
-                    "robotics", "computer-use", "customtools", "gemini-2.5-flash",
-                )
-                for rm in raw_models:
-                    name = rm.get("name", "").replace("models/", "")
-                    methods = rm.get("supportedGenerationMethods", [])
-                    if "generateContent" in methods and "gemini" in name.lower() and not any(p in name.lower() for p in skip_patterns):
-                        fetched.append(name)
-                priority = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-pro-latest"]
-                fetched.sort(key=lambda x: priority.index(x) if x in priority else 99)
-
+                fetched = self._fetch_gemini_models(api_key)
             elif prov == "anthropic":
-                if not api_key:
-                    return {"status": "error", "message": "API key mancante per Anthropic", "models": self.get_models_for_provider(prov)}
-                url = f"{base_url}/models"
-                headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-                resp = httpx.get(url, headers=headers, timeout=10.0)
-                resp.raise_for_status()
-                data = resp.json()
-                for m in data.get("data", []):
-                    mid = m.get("id")
-                    if mid:
-                        fetched.append(mid)
-
+                fetched = self._fetch_anthropic_models(base_url, api_key)
             elif prov in ("openai", "deepseek", "grok"):
-                if not api_key and prov != "qwen":
-                    return {"status": "error", "message": f"API key mancante per {prov}", "models": self.get_models_for_provider(prov)}
-                url = f"{base_url}/models"
-                headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                resp = httpx.get(url, headers=headers, timeout=10.0)
-                resp.raise_for_status()
-                data = resp.json()
-                for m in data.get("data", []):
-                    mid = m.get("id")
-                    if not mid:
-                        continue
-                    if prov == "openai":
-                        if mid.startswith(("gpt-4", "o1", "o3", "chatgpt")):
-                            fetched.append(mid)
-                    else:
-                        fetched.append(mid)
-
+                fetched = self._fetch_openai_compat_models(prov, base_url, api_key)
             elif prov == "qwen":
-                # Check OpenAI-compatible /v1/models or Ollama /api/tags
-                models_url = f"{base_url}/models"
-                headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                try:
-                    resp = httpx.get(models_url, headers=headers, timeout=6.0)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    for m in data.get("data", []):
-                        if m.get("id"):
-                            fetched.append(m["id"])
-                except Exception:
-                    # Fallback to Ollama native /api/tags
-                    root_url = base_url.replace("/v1", "")
-                    tags_url = f"{root_url}/api/tags"
-                    resp2 = httpx.get(tags_url, timeout=6.0)
-                    resp2.raise_for_status()
-                    data2 = resp2.json()
-                    for m in data2.get("models", []):
-                        if m.get("name"):
-                            fetched.append(m["name"])
+                fetched = self._fetch_qwen_local_models(base_url, api_key)
+            else:
+                fetched = []
 
             if fetched:
-                # Merge existing defaults/custom models to never lose user models
                 current = self.get_models_for_provider(prov)
                 combined = fetched + [m for m in current if m not in fetched]
                 self.set_models_for_provider(prov, combined)
@@ -375,13 +367,11 @@ class SettingsManager:
                     "count": len(fetched),
                     "models": self.get_models_for_provider(prov),
                 }
-            else:
-                return {
-                    "status": "warning",
-                    "message": "Nessun modello trovato dall'API",
-                    "models": self.get_models_for_provider(prov),
-                }
-
+            return {
+                "status": "warning",
+                "message": "Nessun modello trovato dall'API",
+                "models": self.get_models_for_provider(prov),
+            }
         except Exception as e:
             return {
                 "status": "error",

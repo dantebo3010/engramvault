@@ -87,7 +87,7 @@ class TestProviderRequest(BaseModel):
     model: Optional[str] = None
 
 
-def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:
+def create_app(db_path: Path | str = DEFAULT_DB_PATH) -> FastAPI:  # noqa: C901 (FastAPI route factory)
     db = Database(db_path)
     settings_mgr = SettingsManager(db)
     security_mgr = SecurityManager(db)
