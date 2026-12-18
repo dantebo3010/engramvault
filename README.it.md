@@ -1,16 +1,28 @@
-# EngramVault — AI Memory Vault (`engramvault.net` · `engramvault.dev`) — v2.20.0
+# EngramVault — AI Memory Vault (`engramvault.net` · `engramvault.dev`) — v2.21.0
 
 > **Vault personale e self-hosted per conversazioni AI, Knowledge Graph epistemico (`FACT` / `CLAIM` / `DECISION`), Motore di ricerca ibrida e Server MCP nativo per Agenti AI.**
 >
 > *Un punto centralizzato, leggero e intelligente per memorizzare, indicizzare e distillare conoscenza da migliaia di conversazioni con diverse AI (ChatGPT, Claude, Claude Code, Google Antigravity, Gemini, OpenWebUI/Ollama, Markdown).*
 
-[![Versione](https://img.shields.io/badge/EngramVault-v2.20.0-emerald.svg)](https://engramvault.net)
+[![Versione](https://img.shields.io/badge/EngramVault-v2.21.0-emerald.svg)](https://engramvault.net)
 [![REST API](https://img.shields.io/badge/REST_API-v1-teal.svg)](#agent-api--server-mcp-nativo)
 [![MCP Ready](https://img.shields.io/badge/MCP-2.0-indigo.svg)](#agent-api--server-mcp-nativo)
 [![Licenza: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/gaskb/engramvault/actions/workflows/ci.yml/badge.svg)](https://github.com/gaskb/engramvault/actions)
 
-[🇬🇧 English](README.md) · **Italiano**
+[🇬🇧 English](README.md) · **Italiano** · [📜 Changelog Completo (v2.0.0 → v2.21.0)](CHANGELOG.md)
+
+---
+
+## ✨ Novità Recenti (`v2.16` → `v2.21`)
+
+- **Embedding Densi Locali FastEmbed ONNX di Default (`v2.20`)**: `fastembed` (`paraphrase-multilingual-MiniLM-L12-v2`, 384 dim) integrato nell'immagine Docker con cache persistente (`FASTEMBED_CACHE_PATH=/app/data/fastembed_cache`) e batching in ingestione/reindex.
+- **OpenRouter Nativo, Avvisi Errori LLM & Tooltip Modalità (`v2.21`)**: Provider OpenRouter nativo nei Settings, banner giallo in UI quando scatta il fallback locale su errori `401`/`402`/`403`, stop sicuro del Batch Enrich su errori di billing/auth e tooltip con esempi sui pulsanti di modalità (`Auto`, `Sintetica`, `Strutturata`, `Estrattiva`).
+- **Cifratura Segreti at-Rest & Migrazioni Versionate (`v2.17`)**: API key e token cifrati in SQLite con Fernet (`ENGRAMVAULT_MASTER_KEY` o keyfile esterno `0600` `.engramvault.key`), opzione `strip_secrets` nei backup e migrazioni atomiche via `PRAGMA user_version`.
+- **Curation Review Queue & Benchmark Retrieval (`v2.18`–`v2.19`)**: Nuova sotto-vista Review Queue in UI + `GET /api/curation/review-queue`, script benchmark locale Recall@5/MRR (`scripts/eval_retrieval.py`), tassonomia esternalizzata (`data/taxonomy.json`), HTTP security headers, protezione XSS e Service Worker con versione dinamica.
+- **Hardening MCP & Qualità del Codice (`v2.16`–`v2.19`)**: Conformità MCP Streamable HTTP (`GET /mcp` 405), pre-filtering numpy + invalidazione `PRAGMA data_version`, client HTTP unificato su `httpx` e **0 funzioni in Grado E/F** protette dal gate `ruff C901` in CI.
+
+Consulta **[CHANGELOG.md](CHANGELOG.md)** per lo storico completo di tutte le versioni dalla `v2.0.0`.
 
 ---
 

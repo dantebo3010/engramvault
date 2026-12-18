@@ -6,6 +6,7 @@ from engramvault.llm.providers.openai import OpenAIProvider
 from engramvault.llm.providers.gemini import GeminiProvider
 from engramvault.llm.providers.grok import GrokProvider
 from engramvault.llm.providers.deepseek import DeepSeekProvider
+from engramvault.llm.providers.openrouter import OpenRouterProvider
 from engramvault.llm.providers.qwen import QwenProvider
 
 PROVIDER_REGISTRY: Dict[str, Type[BaseLLMProvider]] = {
@@ -17,6 +18,7 @@ PROVIDER_REGISTRY: Dict[str, Type[BaseLLMProvider]] = {
     "grok": GrokProvider,
     "xai": GrokProvider,
     "deepseek": DeepSeekProvider,
+    "openrouter": OpenRouterProvider,
     "qwen": QwenProvider,
     "ollama": QwenProvider,
 }
@@ -68,6 +70,8 @@ def detect_provider(
         return "grok"
     if "deepseek.com" in u:
         return "deepseek"
+    if "openrouter.ai" in u:
+        return "openrouter"
     if "dashscope.aliyuncs.com" in u:
         return "qwen"
 
@@ -80,6 +84,8 @@ def detect_provider(
         return "gemini"
     if os.getenv("DEEPSEEK_API_KEY"):
         return "deepseek"
+    if os.getenv("OPENROUTER_API_KEY"):
+        return "openrouter"
     if os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY"):
         return "grok"
     if os.getenv("DASHSCOPE_API_KEY"):

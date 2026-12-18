@@ -268,17 +268,22 @@ class QueryPlanner:
         raw_hits = self.searcher.hybrid_search(query, limit=12)
         hits = self.jev.rerank_chunks(query, raw_hits, top_k=8)
 
-        if self.llm.is_configured():
-            llm_response = self.llm.synthesize_answer(query, owned_stmts, hits, lang=lang)
+        llm_error: Optional[str] = None
+        llm_provider_name: Optional[str] = None
+        active_llm = self.llm
+        if active_llm.is_configured():
+            llm_provider_name = active_llm.provider_name
+            llm_response = active_llm.synthesize_answer(query, owned_stmts, hits, lang=lang)
             if llm_response:
                 return {
                     "query": query,
-                    "mode": f"synthetic ({self.llm.provider_name.capitalize()}-powered)",
+                    "mode": f"synthetic ({active_llm.provider_name.capitalize()}-powered)",
                     "lang": lang,
                     "answer": llm_response,
                     "sources": hits,
                     "facts": owned_stmts,
                 }
+            llm_error = getattr(getattr(active_llm, "provider_instance", None), "last_error", None)
 
         target_owned = self._select_target_owned(query, owned_stmts, hits)
         title_prefix = "Risposta Sintetica a" if is_it else "Synthetic Analysis for"
@@ -288,7 +293,7 @@ class QueryPlanner:
         lines.extend(self._format_claims_section(hits, is_it))
         lines.extend(self._format_recommendation_section(target_owned, all_claims, hits, is_it))
 
-        return {
+        result: Dict[str, Any] = {
             "query": query,
             "mode": "synthetic (Local Rule-based Engine)",
             "lang": lang,
@@ -296,3 +301,7 @@ class QueryPlanner:
             "sources": hits,
             "facts": target_owned or owned_stmts,
         }
+        if llm_error:
+            result["llm_error"] = llm_error
+            result["llm_provider"] = llm_provider_name
+        return result

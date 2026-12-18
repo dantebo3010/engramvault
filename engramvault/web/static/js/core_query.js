@@ -240,15 +240,34 @@
 
                 document.getElementById('result-mode-badge').innerText = data.mode;
 
+                let llmWarningBanner = '';
+                if (data.llm_error) {
+                    const provLabel = escapeHtml((data.llm_provider || 'LLM').toUpperCase());
+                    const errMsg = escapeHtml(data.llm_error);
+                    llmWarningBanner = `
+                        <div id="llm-fallback-warning" class="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div class="flex items-start gap-2 min-w-0">
+                                <span class="shrink-0">⚠️</span>
+                                <div class="min-w-0">
+                                    <strong>Fallback locale attivo (${provLabel} non ha risposto):</strong>
+                                    <span class="font-mono text-amber-300/90 break-all">${errMsg}</span>
+                                </div>
+                            </div>
+                            <button type="button" onclick="switchTab('settings')" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-semibold transition">
+                                Controlla Settings
+                            </button>
+                        </div>`;
+                }
+
                 if (data.answer) {
-                    document.getElementById('query-answer-content').innerHTML = renderMarkdown(data.answer, data.sources, data.facts);
+                    document.getElementById('query-answer-content').innerHTML = llmWarningBanner + renderMarkdown(data.answer, data.sources, data.facts);
                 } else if (data.results) {
                     let html = `### Trovati ${data.results.length} passaggi pertinenti:\n\n`;
                     data.results.forEach((h, idx) => {
                         html += `**[${idx+1}] ${h.provider.toUpperCase()} — "${h.conv_title}"** (${h.created_at.slice(0, 10)})\n` +
                                 `> ${h.chunk_text.slice(0, 240)}...\n\n`;
                     });
-                    document.getElementById('query-answer-content').innerHTML = renderMarkdown(html, data.results, []);
+                    document.getElementById('query-answer-content').innerHTML = llmWarningBanner + renderMarkdown(html, data.results, []);
                 }
 
                 const sources = data.sources || data.results || [];

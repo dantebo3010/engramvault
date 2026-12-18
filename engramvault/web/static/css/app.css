@@ -224,3 +224,36 @@
             justify-content: center;
             padding: 0.65rem 0.5rem;
         }
+
+/* Query Mode Hover/Focus Tooltips (Issue #34) */
+.mode-tip-wrap {
+    position: relative;
+    display: inline-flex;
+}
+
+.mode-tip-popover {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 8px);
+    width: 280px;
+    max-width: 85vw;
+    padding: 0.65rem 0.75rem;
+    border-radius: 0.75rem;
+    background: rgba(15, 20, 30, 0.97);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    font-size: 0.75rem;
+    z-index: 60;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-4px);
+    transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+    pointer-events: none;
+}
+
+.mode-tip-wrap:hover .mode-tip-popover,
+.mode-tip-wrap:focus-within .mode-tip-popover {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}

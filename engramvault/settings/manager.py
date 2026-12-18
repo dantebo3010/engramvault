@@ -86,6 +86,20 @@ PROVIDER_DEFAULTS: Dict[str, Dict[str, Any]] = {
             "deepseek-reasoner",
         ],
     },
+    "openrouter": {
+        "name": "OpenRouter (Multi-Model Gateway)",
+        "default_url": "https://openrouter.ai/api/v1",
+        "env_key": "OPENROUTER_API_KEY",
+        "env_url": "OPENROUTER_BASE_URL",
+        "is_local": False,
+        "default_models": [
+            "deepseek/deepseek-chat-v3-0324",
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4o-mini",
+            "qwen/qwen-2.5-72b-instruct",
+        ],
+    },
 }
 
 
@@ -148,7 +162,7 @@ class SettingsManager:
         env_p = os.getenv("MEMORIA_LLM_PROVIDER", "").lower()
         if env_p and env_p in PROVIDER_DEFAULTS:
             return env_p
-        for p in ("deepseek", "anthropic", "gemini", "openai", "grok"):
+        for p in ("deepseek", "openrouter", "anthropic", "gemini", "openai", "grok"):
             if self.is_provider_configured(p):
                 return p
         if self.is_provider_configured("qwen"):
@@ -351,7 +365,7 @@ class SettingsManager:
                 fetched = self._fetch_gemini_models(api_key)
             elif prov == "anthropic":
                 fetched = self._fetch_anthropic_models(base_url, api_key)
-            elif prov in ("openai", "deepseek", "grok"):
+            elif prov in ("openai", "deepseek", "grok", "openrouter"):
                 fetched = self._fetch_openai_compat_models(prov, base_url, api_key)
             elif prov == "qwen":
                 fetched = self._fetch_qwen_local_models(base_url, api_key)

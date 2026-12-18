@@ -90,12 +90,44 @@
 
                     <!-- Mode Options & Quick Prompts -->
                     <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
-                        <div class="flex items-center space-x-2 text-xs">
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
                             <span class="text-slate-400" data-i18n="mode_label">{{ i18n.get('mode_label', 'Mode:') }}</span>
-                            <button onclick="setQueryMode('auto')" id="mode-auto" data-i18n="mode_auto" class="mode-btn px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">{{ i18n.get('mode_auto', 'Auto (Recommended)') }}</button>
-                            <button onclick="setQueryMode('synthetic')" id="mode-synthetic" data-i18n="mode_synthetic" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_synthetic', 'Synthetic') }}</button>
-                            <button onclick="setQueryMode('structured')" id="mode-structured" data-i18n="mode_structured" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_structured', 'Structured') }}</button>
-                            <button onclick="setQueryMode('extractive')" id="mode-extractive" data-i18n="mode_extractive" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_extractive', 'Extractive (Sources)') }}</button>
+
+                            <div class="mode-tip-wrap">
+                                <button onclick="setQueryMode('auto')" id="mode-auto" aria-describedby="tip-mode-auto" data-i18n="mode_auto" class="mode-btn px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">{{ i18n.get('mode_auto', 'Auto (Recommended)') }}</button>
+                                <div id="tip-mode-auto" role="tooltip" class="mode-tip-popover">
+                                    <div class="font-semibold text-emerald-300 mb-1" data-i18n="mode_auto">{{ i18n.get('mode_auto', 'Auto (Recommended)') }}</div>
+                                    <p class="text-slate-300 leading-snug" data-i18n="mode_auto_tip_desc">{{ i18n.get('mode_auto_tip_desc', 'Automatically picks the best engine based on your question.') }}</p>
+                                    <p class="mt-1.5 pt-1.5 border-t border-slate-700/80 text-[11px] font-mono text-slate-400 leading-snug" data-i18n="mode_auto_tip_ex">{{ i18n.get('mode_auto_tip_ex', '') }}</p>
+                                </div>
+                            </div>
+
+                            <div class="mode-tip-wrap">
+                                <button onclick="setQueryMode('synthetic')" id="mode-synthetic" aria-describedby="tip-mode-synthetic" data-i18n="mode_synthetic" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_synthetic', 'Synthetic') }}</button>
+                                <div id="tip-mode-synthetic" role="tooltip" class="mode-tip-popover">
+                                    <div class="font-semibold text-indigo-300 mb-1" data-i18n="mode_synthetic">{{ i18n.get('mode_synthetic', 'Synthetic') }}</div>
+                                    <p class="text-slate-300 leading-snug" data-i18n="mode_synthetic_tip_desc">{{ i18n.get('mode_synthetic_tip_desc', 'Conversational AI answer with citations.') }}</p>
+                                    <p class="mt-1.5 pt-1.5 border-t border-slate-700/80 text-[11px] font-mono text-slate-400 leading-snug" data-i18n="mode_synthetic_tip_ex">{{ i18n.get('mode_synthetic_tip_ex', '') }}</p>
+                                </div>
+                            </div>
+
+                            <div class="mode-tip-wrap">
+                                <button onclick="setQueryMode('structured')" id="mode-structured" aria-describedby="tip-mode-structured" data-i18n="mode_structured" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_structured', 'Structured') }}</button>
+                                <div id="tip-mode-structured" role="tooltip" class="mode-tip-popover">
+                                    <div class="font-semibold text-amber-300 mb-1" data-i18n="mode_structured">{{ i18n.get('mode_structured', 'Structured') }}</div>
+                                    <p class="text-slate-300 leading-snug" data-i18n="mode_structured_tip_desc">{{ i18n.get('mode_structured_tip_desc', 'Direct list of verified FACTs, Decisions, or Timeline entries.') }}</p>
+                                    <p class="mt-1.5 pt-1.5 border-t border-slate-700/80 text-[11px] font-mono text-slate-400 leading-snug" data-i18n="mode_structured_tip_ex">{{ i18n.get('mode_structured_tip_ex', '') }}</p>
+                                </div>
+                            </div>
+
+                            <div class="mode-tip-wrap">
+                                <button onclick="setQueryMode('extractive')" id="mode-extractive" aria-describedby="tip-mode-extractive" data-i18n="mode_extractive" class="mode-btn px-2.5 py-1 rounded-md bg-[#10141d] text-slate-400 border border-cardborder hover:text-white">{{ i18n.get('mode_extractive', 'Extractive (Sources)') }}</button>
+                                <div id="tip-mode-extractive" role="tooltip" class="mode-tip-popover">
+                                    <div class="font-semibold text-cyan-300 mb-1" data-i18n="mode_extractive">{{ i18n.get('mode_extractive', 'Extractive (Sources)') }}</div>
+                                    <p class="text-slate-300 leading-snug" data-i18n="mode_extractive_tip_desc">{{ i18n.get('mode_extractive_tip_desc', 'Raw matching excerpts from original conversations.') }}</p>
+                                    <p class="mt-1.5 pt-1.5 border-t border-slate-700/80 text-[11px] font-mono text-slate-400 leading-snug" data-i18n="mode_extractive_tip_ex">{{ i18n.get('mode_extractive_tip_ex', '') }}</p>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Domain-Agnostic Quick Prompts -->

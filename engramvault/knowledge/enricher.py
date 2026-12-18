@@ -15,6 +15,20 @@ from engramvault.llm.jev import JevSystemOneEngine
 logger = logging.getLogger("engramvault.enricher")
 
 
+class FatalLLMError(RuntimeError):
+    """Raised when the configured LLM returns a fatal billing or auth error (401/402/403)."""
+
+
+def _is_fatal_llm_error(err: Optional[str]) -> bool:
+    if not err:
+        return False
+    low = err.lower()
+    return any(
+        marker in low
+        for marker in ("http 401", "http 402", "http 403", "insufficient balance", "unauthorized", "invalid api key")
+    )
+
+
 def _clean_str(val: Any, default: str = "") -> str:
     """Sanitizes text by removing null bytes and unpaired Unicode surrogates."""
     if val is None:
@@ -243,12 +257,16 @@ class KnowledgeEnricher:
 
         user_content = f"TITOLO: {conv_record.get('title', '')}\nDATA: {conv_record.get('created_at', '')[:10]}\n\nDIALOGO:\n{dialogue_text}"
 
-        res = self.llm.chat_completion(
+        self._last_llm_error: Optional[str] = None
+        active_llm = self.llm
+        res = active_llm.chat_completion(
             messages=[{"role": "user", "content": user_content}],
             system_prompt=system_prompt,
             temperature=0.1,
             max_tokens=1500,
         )
+        if res is None:
+            self._last_llm_error = getattr(getattr(active_llm, "provider_instance", None), "last_error", None)
         return parse_llm_json(res)
 
     def _ingest_llm_entities(self, parsed: Dict[str, Any]) -> Dict[str, str]:
@@ -472,6 +490,7 @@ class KnowledgeEnricher:
             return
 
         parsed = None
+        self._last_llm_error = None
         if self.llm.is_configured():
             try:
                 parsed = self.extract_with_llm(conv_record)
@@ -481,6 +500,10 @@ class KnowledgeEnricher:
                     title, conv_id, parse_exc,
                 )
                 parsed = None
+            if parsed is None and _is_fatal_llm_error(self._last_llm_error):
+                raise FatalLLMError(
+                    f"Batch interrotto per errore LLM ({model_name}): {self._last_llm_error}"
+                )
 
         if parsed and isinstance(parsed, dict):
             entity_cats = self._ingest_llm_entities(parsed)
@@ -544,6 +567,11 @@ class KnowledgeEnricher:
 
                 try:
                     self._enrich_single_conversation(conv_id, title, model_name)
+                except FatalLLMError as fatal_exc:
+                    logger.error("%s", fatal_exc)
+                    self.status["error"] = str(fatal_exc)
+                    self.is_running = False
+                    break
                 except Exception as conv_exc:
                     logger.error(
                         "Errore durante l'elaborazione della conversazione '%s' (%s): %s",
