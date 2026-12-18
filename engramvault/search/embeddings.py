@@ -93,12 +93,18 @@ class EmbeddingEngine:
                     if self.model_name and self.model_name != "default"
                     else "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
                 )
-                self._fastembed_model = TextEmbedding(model_name=target_model)
+                cache_dir = os.getenv("FASTEMBED_CACHE_PATH") or None
+                if cache_dir:
+                    os.makedirs(cache_dir, exist_ok=True)
+                    self._fastembed_model = TextEmbedding(model_name=target_model, cache_dir=cache_dir)
+                else:
+                    self._fastembed_model = TextEmbedding(model_name=target_model)
                 self.active_backend = "fastembed"
                 self.model_name = target_model
+                logger.info("FastEmbed ONNX backend initialized: %s (cache_dir=%s)", target_model, cache_dir or "default")
                 return
             except Exception as exc:
-                logger.debug("FastEmbed initialization skipped or unavailable: %s", exc)
+                logger.warning("FastEmbed initialization skipped or unavailable, falling back to native: %s", exc)
 
         self.active_backend = "native"
         if not self.model_name or self.model_name == "default":

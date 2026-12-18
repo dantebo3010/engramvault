@@ -7,8 +7,8 @@ httpx>=0.27.0,<1.0.0
 numpy>=1.24.0
 cryptography>=42.0.0,<47.0.0
 
-# Optional Embedding enhancement (if available, otherwise built-in TF-IDF / ONNX)
-# fastembed>=0.2.0,<1.0.0
+# Local CPU ONNX dense semantic embeddings (multilingual 384-dim)
+fastembed>=0.3.0,<1.0.0
 
 # Testing & Dev
 pytest>=8.0.0,<10.0.0

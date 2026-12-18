@@ -37,5 +37,7 @@ jobs:
         ruff check engramvault/ --select C901 --config "lint.mccabe.max-complexity=29"
 
     - name: Run Test Suite
+      env:
+        ENGRAMVAULT_EMBEDDING_BACKEND: native
       run: |
         pytest -v

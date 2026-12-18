@@ -5,7 +5,8 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ENGRAMVAULT_DATA_DIR=/app/data \
-    ENGRAMVAULT_DB_PATH=/app/data/vault.db
+    ENGRAMVAULT_DB_PATH=/app/data/vault.db \
+    FASTEMBED_CACHE_PATH=/app/data/fastembed_cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -20,7 +21,7 @@ RUN pip install --no-cache-dir .
 
 RUN groupadd -g 1000 appuser \
     && useradd -u 1000 -g 1000 -m -s /bin/sh appuser \
-    && mkdir -p /app/data /app/data/incoming \
+    && mkdir -p /app/data /app/data/incoming /app/data/fastembed_cache \
     && chown -R 1000:1000 /app
 
 USER appuser
