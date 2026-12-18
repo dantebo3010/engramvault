@@ -9,13 +9,9 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from engramvault.config import EMBEDDING_BACKEND, EMBEDDING_MODEL
-from engramvault.knowledge.taxonomy import get_semantic_concept_clusters
 
 logger = logging.getLogger("engramvault.search.embeddings")
 EMBEDDING_DIM = 384
-
-# Backwards-compatible alias backed by configurable taxonomy (Issue #24)
-SEMANTIC_CONCEPT_CLUSTERS: List[List[str]] = get_semantic_concept_clusters()
 
 
 def _stable_hash(text: str, seed: int = 0) -> int:
@@ -258,6 +254,8 @@ class EmbeddingEngine:
         word_set = set(words)
 
         # Activate semantic concept dimensions when any synonym/concept in a cluster appears
+        from engramvault.knowledge.taxonomy import get_semantic_concept_clusters
+
         for cluster_idx, cluster_terms in enumerate(get_semantic_concept_clusters()):
             matches = sum(1 for term in cluster_terms if term in word_set or term in cleaned)
             if matches > 0:

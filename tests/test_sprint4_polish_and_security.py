@@ -58,3 +58,17 @@ def test_stale_lockfiles_removed():
     repo_root = Path(__file__).resolve().parent.parent
     assert not (repo_root / "requirements.lock").exists()
     assert not (repo_root / "uv.lock").exists()
+
+
+def test_search_embeddings_imports_cleanly_without_circular_import():
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "from engramvault.search.embeddings import EmbeddingEngine; print(EmbeddingEngine(backend='native').active_backend)"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Circular import failed: {proc.stderr}"
+    assert "native" in proc.stdout
