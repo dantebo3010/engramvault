@@ -1,3 +1,5 @@
+"""Tests for ZIP extraction bounds in safe_extract_zip."""
+
 import io
 import zipfile
 
